@@ -1,4 +1,5 @@
-import { Activity, Clock, Maximize2, Minimize2, Plus, ShieldAlert, Tv } from 'lucide-react';
+import { Activity, Check, Clock, Copy, Loader2, Maximize2, Minimize2, Plus, ShieldAlert, Tv } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 import type { NodeSummary, TimeRange } from '../types';
 import { formatModelDisplay, formatUptime } from '../utils/format';
 import { InfoTip } from './InfoTip';
@@ -21,6 +22,7 @@ interface TopBarProps {
   isFullscreen: boolean;
   onToggleFullscreen: () => void;
   onOpenAddNode: () => void;
+  onCopy5mMetrics: () => Promise<void>;
 }
 
 const TIME_RANGES: ReadonlyArray<{ id: TimeRange; label: string }> = [
@@ -50,9 +52,37 @@ export function TopBar({
   isFullscreen,
   onToggleFullscreen,
   onOpenAddNode,
+  onCopy5mMetrics,
 }: TopBarProps) {
   const isOnline = summary?.status === 'ONLINE' && sseConnected;
   const scrapeMs = summary?.scrapeDurationMs ?? 0;
+  const [copyState, setCopyState] = useState<'idle' | 'copying' | 'copied' | 'error'>('idle');
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleCopyClick = async () => {
+    if (copyState === 'copying') return;
+    setCopyState('copying');
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    try {
+      await onCopy5mMetrics();
+      setCopyState('copied');
+    } catch {
+      setCopyState('error');
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      setCopyState('idle');
+    }, 2200);
+  };
 
   return (
     <header className="h-[7%] min-h-[48px] max-h-[58px] shrink-0 apple-card flex items-center justify-between gap-2.5 px-4">
@@ -211,6 +241,43 @@ export function TopBar({
             </button>
           ))}
         </div>
+
+        <button
+          type="button"
+          onClick={handleCopyClick}
+          disabled={copyState === 'copying'}
+          aria-label="复制近5分钟指标给 AI Agent"
+          title="一键复制当前视图近 5 分钟结构化指标（Markdown 格式，便于直接粘贴给 AI Agent 分析）"
+          className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-[11px] font-medium border transition-all cursor-pointer select-none shrink-0 ${
+            copyState === 'copied'
+              ? 'bg-[#30D158]/15 text-[#30D158] border-[#30D158]/35'
+              : copyState === 'error'
+                ? 'bg-[#FF453A]/15 text-[#FF6961] border-[#FF453A]/35'
+                : 'bg-white/[0.06] hover:bg-white/[0.12] text-white/80 hover:text-[#F5F5F7] border-white/[0.08]'
+          }`}
+        >
+          {copyState === 'copying' ? (
+            <>
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              <span>整理中</span>
+            </>
+          ) : copyState === 'copied' ? (
+            <>
+              <Check className="w-3.5 h-3.5 text-[#30D158]" />
+              <span>已复制</span>
+            </>
+          ) : copyState === 'error' ? (
+            <>
+              <Copy className="w-3.5 h-3.5" />
+              <span>复制失败</span>
+            </>
+          ) : (
+            <>
+              <Copy className="w-3.5 h-3.5" />
+              <span>复制5m</span>
+            </>
+          )}
+        </button>
 
         <button
           type="button"

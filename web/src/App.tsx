@@ -8,7 +8,12 @@ import { MainPulseChart } from './components/MainPulseChart';
 import { TopBar } from './components/TopBar';
 import { useMetricsStream } from './hooks/useMetricsStream';
 import { useTvRotation } from './hooks/useTvRotation';
-import type { TimeRange } from './types';
+import type { SnapshotResponse, TimeRange } from './types';
+import {
+  buildFallbackFiveMinuteSnapshot,
+  copyTextToClipboard,
+  formatFiveMinuteReport,
+} from './utils/exportMetrics';
 
 export function App() {
   const [activeNodeId, setActiveNodeId] = useState<string>('all');
@@ -73,6 +78,29 @@ export function App() {
   const displaySummary = activeNodeId === 'all' ? (clusterSummary ?? activeSummary) : activeSummary;
   const isCritical = displaySummary?.alertLevel === 'critical';
 
+  const handleCopy5mMetrics = useCallback(async () => {
+    let snap: SnapshotResponse | null = null;
+    try {
+      const res = await fetch(`/api/snapshot?node=${encodeURIComponent(activeNodeId)}&range=5m`);
+      if (res.ok) {
+        snap = (await res.json()) as SnapshotResponse;
+      }
+    } catch {
+      // Fall back to in-memory data if request fails
+    }
+    if (!snap) {
+      snap = buildFallbackFiveMinuteSnapshot(
+        activeNodeId,
+        displaySummary,
+        points,
+        preemptions,
+        nodes,
+      );
+    }
+    const markdown = formatFiveMinuteReport(snap, { appVersion, mockMode });
+    await copyTextToClipboard(markdown);
+  }, [activeNodeId, displaySummary, points, preemptions, nodes, appVersion, mockMode]);
+
   return (
     <main
       className={`h-screen w-screen overflow-hidden flex flex-col p-3.5 gap-3 transition-all duration-700 ${
@@ -98,6 +126,7 @@ export function App() {
         isFullscreen={isFullscreen}
         onToggleFullscreen={toggleFullscreen}
         onOpenAddNode={() => setAddModalOpen(true)}
+        onCopy5mMetrics={handleCopy5mMetrics}
       />
 
       {/* 第二区：4 张核心 KPI 脉冲卡 (~18.5%) */}
