@@ -69,6 +69,7 @@ export function useMetricsStream(
   const activeNodeRef = useRef(activeNodeId);
   const rangeRef = useRef(range);
   const customRangeRef = useRef(customRange);
+  const lastLowFreqTickTsRef = useRef(0);
   activeNodeRef.current = activeNodeId;
   rangeRef.current = range;
   customRangeRef.current = customRange;
@@ -124,6 +125,7 @@ export function useMetricsStream(
   }, [refreshNodes]);
 
   useEffect(() => {
+    lastLowFreqTickTsRef.current = 0;
     void fetchSnapshot(activeNodeId, range, customRange);
   }, [activeNodeId, range, customRange, fetchSnapshot]);
 
@@ -172,6 +174,10 @@ export function useMetricsStream(
         const cfg = RANGE_CONFIG[curRange] ?? RANGE_CONFIG['15m'];
         const latest = targetSummary?.latest;
         if (latest) {
+          const isNewLowFreqTick = cfg.lowFreq && latest.ts > lastLowFreqTickTsRef.current;
+          if (isNewLowFreqTick) {
+            lastLowFreqTickTsRef.current = latest.ts;
+          }
           setPoints((prev) => {
             if (!cfg.lowFreq) {
               let next: MetricPoint[];
@@ -184,12 +190,24 @@ export function useMetricsStream(
               return prunePoints(next, latest.ts - cfg.windowMs, cfg.maxPoints);
             }
             const minuteBucket = Math.floor(latest.ts / 60000) * 60000;
-            const bucketPoint: MetricPoint = { ...latest, ts: minuteBucket };
             let next: MetricPoint[];
             if (prev.length > 0 && prev[prev.length - 1].ts === minuteBucket) {
+              const prevLast = prev[prev.length - 1];
+              const bucketPoint: MetricPoint = {
+                ...latest,
+                ts: minuteBucket,
+                deltaPreemptions:
+                  prevLast.deltaPreemptions + (isNewLowFreqTick ? latest.deltaPreemptions : 0),
+                maxKvCachePct: Math.max(
+                  prevLast.maxKvCachePct,
+                  latest.maxKvCachePct,
+                  latest.kvCachePct,
+                ),
+              };
               next = prev.slice();
               next[next.length - 1] = bucketPoint;
             } else {
+              const bucketPoint: MetricPoint = { ...latest, ts: minuteBucket };
               next = [...prev, bucketPoint];
             }
             return prunePoints(next, minuteBucket - cfg.windowMs, cfg.maxPoints);

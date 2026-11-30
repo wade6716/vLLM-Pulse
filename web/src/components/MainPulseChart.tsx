@@ -1,6 +1,12 @@
 import { useMemo, useState } from 'react';
 import type * as echarts from 'echarts';
 import type { MetricPoint, PreemptionEvent, TimeRange } from '../types';
+import {
+  bucketPreemptions,
+  findBucketAt,
+  findNearestPoint,
+  smoothKvSeries,
+} from '../utils/chartSeries';
 import { formatTimeAxis, formatTimeClock } from '../utils/format';
 import { EChartBox } from './EChartBox';
 import { InfoTip } from './InfoTip';
@@ -18,9 +24,29 @@ interface SeriesVisibility {
   preemptions: boolean;
 }
 
+function preemptionBarColor(count: number, maxCount: number): string {
+  if (maxCount <= 0 || count <= 0) return 'rgba(255, 105, 97, 0.52)';
+  const ratio = count / maxCount;
+  if (ratio >= 0.75) return '#FF453A';
+  if (ratio >= 0.35) return 'rgba(255, 69, 58, 0.78)';
+  return 'rgba(255, 105, 97, 0.52)';
+}
+
+function formatRatePerMin(rate: number): string {
+  if (rate >= 100) return `${Math.round(rate)}/分`;
+  if (rate >= 10) return `${rate.toFixed(1)}/分`;
+  if (rate > 0) return `${rate.toFixed(1)}/分`;
+  return '0/分';
+}
+
 export function MainPulseChart({ points, preemptions, range }: MainPulseChartProps) {
   const spanMs = points.length > 1 ? points[points.length - 1].ts - points[0].ts : 0;
-  const withSec = range === '1m' || range === '5m' || range === '15m' || (range === 'custom' && spanMs <= 20 * 60_000);
+  const withSec =
+    range === '1m' ||
+    range === '5m' ||
+    range === '15m' ||
+    (range === 'custom' && spanMs <= 20 * 60_000);
+
   const [visible, setVisible] = useState<SeriesVisibility>({
     gen: true,
     prompt: true,
@@ -32,60 +58,172 @@ export function MainPulseChart({ points, preemptions, range }: MainPulseChartPro
     setVisible((prev) => ({ ...prev, [key]: !prev[key] }));
   };
 
+  const kvSmoothed = useMemo(() => smoothKvSeries(points), [points]);
+  const preemptSummary = useMemo(
+    () => bucketPreemptions(points, preemptions, range),
+    [points, preemptions, range],
+  );
+
+  const hasMain = visible.gen || visible.prompt || visible.kv;
+  const showPreemptPane = visible.preemptions;
+  const dualPane = hasMain && showPreemptPane;
+  const allHidden = !hasMain && !showPreemptPane;
+
   const option = useMemo<echarts.EChartsOption>(() => {
-    const genSeries = points.map((p) => [p.ts, p.genTokPerSec]);
-    const promptSeries = points.map((p) => [p.ts, p.promptTokPerSec]);
-    const kvSeries = points.map((p) => [p.ts, p.kvCachePct]);
-
-    const minTs = points.length > 0 ? points[0].ts : 0;
-    const maxTs = points.length > 0 ? points[points.length - 1].ts : 0;
-
-    const visiblePreemptions = visible.preemptions
-      ? preemptions.filter((ev) => ev.ts >= minTs && ev.ts <= maxTs + 1000)
-      : [];
-    const preemptMap = new Map<number, PreemptionEvent[]>();
-    for (const ev of visiblePreemptions) {
-      const arr = preemptMap.get(ev.ts) ?? [];
-      arr.push(ev);
-      preemptMap.set(ev.ts, arr);
+    if (allHidden) {
+      return { animation: false };
     }
 
-    const markLineData = Array.from(preemptMap.entries()).map(([ts, evs]) => {
-      const totalDelta = evs.reduce((acc, e) => acc + e.delta, 0);
-      return {
-        xAxis: ts,
-        name: `抢占 +${totalDelta}`,
-        label: {
-          show: true,
-          formatter: `+${Math.round(totalDelta)}`,
-          color: '#FFFFFF',
-          fontSize: 10,
-          fontWeight: 600,
-          backgroundColor: 'rgba(255, 69, 58, 0.85)',
-          padding: [2, 6],
-          borderRadius: 6,
-        },
-        lineStyle: {
-          color: 'rgba(255, 69, 58, 0.78)',
-          width: 1.5,
-          type: 'dashed' as const,
-        },
-      };
-    });
+    const genSeries = points.map((p) => [p.ts, p.genTokPerSec]);
+    const promptSeries = points.map((p) => [p.ts, p.promptTokPerSec]);
+    const kvSeries = kvSmoothed.map(([ts, smoothed]) => [ts, smoothed]);
 
     const showThroughputAxis = visible.gen || visible.prompt;
+    const gridLeft = showThroughputAxis || showPreemptPane ? 50 : 20;
+    const gridRight = visible.kv ? 46 : 18;
+    const hasAxisBounds = points.length > 0 && preemptSummary.axisMax > preemptSummary.axisMin;
+    const axisMin = hasAxisBounds ? preemptSummary.axisMin : undefined;
+    const axisMax = hasAxisBounds ? preemptSummary.axisMax : undefined;
+
+    const grids: echarts.GridComponentOption[] = dualPane
+      ? [
+          { left: gridLeft, right: gridRight, top: 24, bottom: '34%' },
+          { left: gridLeft, right: gridRight, top: '75%', bottom: 22 },
+        ]
+      : [{ left: gridLeft, right: gridRight, top: 24, bottom: 24 }];
+
+    const xAxes: echarts.XAXisComponentOption[] = dualPane
+      ? [
+          {
+            type: 'time',
+            gridIndex: 0,
+            min: axisMin,
+            max: axisMax,
+            boundaryGap: [0, 0],
+            axisLine: {
+              show: true,
+              lineStyle: { color: 'rgba(255, 255, 255, 0.08)', width: 1 },
+            },
+            axisTick: { show: false },
+            axisLabel: { show: false },
+            splitLine: { show: false },
+          },
+          {
+            type: 'time',
+            gridIndex: 1,
+            min: axisMin,
+            max: axisMax,
+            boundaryGap: [0, 0],
+            axisLine: { show: false },
+            axisTick: { show: false },
+            axisLabel: {
+              color: 'rgba(235, 235, 245, 0.38)',
+              fontSize: 10,
+              formatter: (val: number) => formatTimeAxis(val, spanMs),
+            },
+            splitLine: { show: false },
+          },
+        ]
+      : [
+          {
+            type: 'time',
+            gridIndex: 0,
+            min: axisMin,
+            max: axisMax,
+            boundaryGap: [0, 0],
+            axisLine: { show: false },
+            axisTick: { show: false },
+            axisLabel: {
+              color: 'rgba(235, 235, 245, 0.38)',
+              fontSize: 10,
+              formatter: (val: number) => formatTimeAxis(val, spanMs),
+            },
+            splitLine: { show: false },
+          },
+        ];
+
+    const yAxes: echarts.YAXisComponentOption[] = [];
+    if (hasMain) {
+      yAxes.push(
+        {
+          type: 'value',
+          gridIndex: 0,
+          show: showThroughputAxis,
+          name: 'tok/s',
+          nameTextStyle: { color: 'rgba(235, 235, 245, 0.35)', fontSize: 10, align: 'right' },
+          axisLine: { show: false },
+          axisTick: { show: false },
+          axisLabel: { color: 'rgba(235, 235, 245, 0.45)', fontSize: 10 },
+          splitLine: { lineStyle: { color: 'rgba(255, 255, 255, 0.055)' } },
+          min: 0,
+        },
+        {
+          type: 'value',
+          gridIndex: 0,
+          show: visible.kv,
+          name: 'KV %',
+          nameTextStyle: { color: 'rgba(235, 235, 245, 0.35)', fontSize: 10, align: 'left' },
+          min: 0,
+          max: 100,
+          interval: 25,
+          axisLine: { show: false },
+          axisTick: { show: false },
+          axisLabel: { color: 'rgba(235, 235, 245, 0.45)', fontSize: 10, formatter: '{value}%' },
+          splitLine: { show: !showThroughputAxis, lineStyle: { color: 'rgba(255, 255, 255, 0.05)' } },
+        },
+      );
+    }
+
+    const preemptGridIdx = dualPane ? 1 : 0;
+    const preemptXAxisIdx = dualPane ? 1 : 0;
+    const preemptYAxisIdx = hasMain ? 2 : 0;
+
+    if (showPreemptPane) {
+      const { maxBucketCount, bucketLabel } = preemptSummary;
+      const preemptYMax =
+        maxBucketCount <= 0 ? 1 : Math.max(maxBucketCount + 1, Math.ceil(maxBucketCount * 1.35));
+
+      yAxes.push({
+        type: 'value',
+        gridIndex: preemptGridIdx,
+        min: 0,
+        max: preemptYMax,
+        minInterval: 1,
+        interval: maxBucketCount <= 0 ? 1 : undefined,
+        splitNumber: dualPane ? 2 : 4,
+        name: `抢占/${bucketLabel}`,
+        nameGap: 6,
+        nameTextStyle: {
+          color: 'rgba(255, 105, 97, 0.72)',
+          fontSize: 10,
+          align: 'right',
+        },
+        axisLine: { show: false },
+        axisTick: { show: false },
+        axisLabel: {
+          color: 'rgba(235, 235, 245, 0.45)',
+          fontSize: 10,
+          formatter: (v: number) => (Number.isInteger(v) ? String(v) : ''),
+        },
+        splitLine: { lineStyle: { color: 'rgba(255, 255, 255, 0.045)' } },
+      });
+    }
+
     const seriesList: echarts.SeriesOption[] = [];
-    let attachedPreemptions = false;
 
     if (visible.gen) {
       seriesList.push({
         name: '生成吞吐',
         type: 'line',
+        xAxisIndex: 0,
         yAxisIndex: 0,
         data: genSeries,
         showSymbol: false,
-        smooth: 0.35,
-        lineStyle: { width: 2.2, color: '#30D158' },
+        smooth: 0.25,
+        smoothMonotone: 'x',
+        clip: false,
+        itemStyle: { color: '#30D158' },
+        lineStyle: { width: 2.2, color: '#30D158', cap: 'round', join: 'round' },
         areaStyle: {
           color: {
             type: 'linear',
@@ -99,28 +237,22 @@ export function MainPulseChart({ points, preemptions, range }: MainPulseChartPro
             ],
           },
         },
-        ...(visible.preemptions && !attachedPreemptions
-          ? {
-              markLine: {
-                symbol: ['none', 'none'],
-                silent: false,
-                data: markLineData,
-              },
-            }
-          : {}),
       });
-      attachedPreemptions = true;
     }
 
     if (visible.prompt) {
       seriesList.push({
         name: '提示词吞吐',
         type: 'line',
+        xAxisIndex: 0,
         yAxisIndex: 0,
         data: promptSeries,
         showSymbol: false,
-        smooth: 0.35,
-        lineStyle: { width: 2, color: '#0A84FF' },
+        smooth: 0.25,
+        smoothMonotone: 'x',
+        clip: false,
+        itemStyle: { color: '#0A84FF' },
+        lineStyle: { width: 2, color: '#0A84FF', cap: 'round', join: 'round' },
         areaStyle: {
           color: {
             type: 'linear',
@@ -134,76 +266,123 @@ export function MainPulseChart({ points, preemptions, range }: MainPulseChartPro
             ],
           },
         },
-        ...(visible.preemptions && !attachedPreemptions
-          ? {
-              markLine: {
-                symbol: ['none', 'none'],
-                silent: false,
-                data: markLineData,
-              },
-            }
-          : {}),
       });
-      attachedPreemptions = true;
     }
 
     if (visible.kv) {
-      const kvMarkLines: Array<Record<string, unknown>> = [
-        { yAxis: 70, lineStyle: { color: 'rgba(255, 159, 10, 0.22)', type: 'dotted', width: 1 }, label: { show: false } },
-        { yAxis: 85, lineStyle: { color: 'rgba(255, 69, 58, 0.32)', type: 'dotted', width: 1 }, label: { show: false } },
-      ];
-      if (visible.preemptions && !attachedPreemptions) {
-        kvMarkLines.push(...markLineData);
-        attachedPreemptions = true;
-      }
-
+      const kvAreaTop = showThroughputAxis ? 'rgba(255, 159, 10, 0.055)' : 'rgba(255, 159, 10, 0.14)';
       seriesList.push({
         name: 'KV 使用率',
         type: 'line',
+        xAxisIndex: 0,
         yAxisIndex: 1,
         data: kvSeries,
         showSymbol: false,
-        smooth: 0.35,
-        lineStyle: { width: 2, color: '#FF9F0A', type: 'dashed' },
+        smooth: 0.25,
+        smoothMonotone: 'x',
+        clip: false,
+        itemStyle: { color: '#FF9F0A' },
+        lineStyle: {
+          width: 2.2,
+          color: '#FF9F0A',
+          type: 'solid',
+          cap: 'round',
+          join: 'round',
+        },
+        areaStyle: {
+          color: {
+            type: 'linear',
+            x: 0,
+            y: 0,
+            x2: 0,
+            y2: 1,
+            colorStops: [
+              { offset: 0, color: kvAreaTop },
+              { offset: 1, color: 'rgba(255, 159, 10, 0.0)' },
+            ],
+          },
+        },
         markLine: {
           symbol: ['none', 'none'],
-          silent: false,
-          data: kvMarkLines as never,
+          silent: true,
+          data: [
+            {
+              yAxis: 70,
+              lineStyle: { color: 'rgba(255, 159, 10, 0.24)', type: 'dotted', width: 1 },
+              label: { show: false },
+            },
+            {
+              yAxis: 85,
+              lineStyle: { color: 'rgba(255, 69, 58, 0.34)', type: 'dotted', width: 1 },
+              label: { show: false },
+            },
+          ],
+        },
+        markArea: {
+          silent: true,
+          itemStyle: { color: 'rgba(255, 69, 58, 0.045)' },
+          data: [[{ yAxis: 85 }, { yAxis: 100 }]],
         },
       });
     }
 
-    // 若三条曲线全部关闭但保留抢占标记，用透明锚点保留时间轴与红线标记
-    if (!attachedPreemptions && points.length > 0) {
+    if (showPreemptPane) {
+      const { buckets, maxBucketCount, peakBucket } = preemptSummary;
+      const barData = buckets.map((b) => {
+        const isPeak = peakBucket !== null && b.startTs === peakBucket.startTs && b.count > 0;
+        return {
+          value: [b.centerTs, b.count > 0 ? b.count : null],
+          itemStyle: {
+            color: preemptionBarColor(b.count, maxBucketCount),
+            borderRadius: [3, 3, 0, 0],
+          },
+          ...(isPeak
+            ? {
+                label: {
+                  show: true,
+                  position: 'top' as const,
+                  distance: 3,
+                  formatter: () => `峰值 +${Math.round(b.count)}`,
+                  color: '#FFFFFF',
+                  fontSize: 10,
+                  fontWeight: 600,
+                  backgroundColor: 'rgba(255, 69, 58, 0.88)',
+                  padding: [2, 6],
+                  borderRadius: 5,
+                },
+              }
+            : {}),
+        };
+      });
+
       seriesList.push({
-        name: '时间轴锚点',
-        type: 'line',
-        yAxisIndex: 1,
-        data: points.map((p) => [p.ts, 0]),
-        showSymbol: false,
-        silent: true,
-        lineStyle: { width: 0, opacity: 0 },
-        tooltip: { show: false },
-        ...(visible.preemptions
-          ? {
-              markLine: {
-                symbol: ['none', 'none'],
-                silent: false,
-                data: markLineData,
-              },
-            }
-          : {}),
+        name: '抢占频率',
+        type: 'bar',
+        xAxisIndex: preemptXAxisIdx,
+        yAxisIndex: preemptYAxisIdx,
+        data: barData,
+        barWidth: '72%',
+        barMaxWidth: 14,
+        barMinHeight: 3,
+        barCategoryGap: '24%',
+        itemStyle: { color: '#FF453A', borderRadius: [3, 3, 0, 0] },
+        label: { show: false },
       });
     }
 
+    const showQuietHint =
+      showPreemptPane && preemptSummary.totalCount === 0 && points.length > 0;
+
     return {
       animation: false,
-      grid: {
-        left: showThroughputAxis ? 50 : 20,
-        right: visible.kv ? 46 : 18,
-        top: 26,
-        bottom: 24,
-      },
+      grid: grids,
+      axisPointer: dualPane
+        ? {
+            link: [{ xAxisIndex: 'all' }],
+            type: 'line',
+            lineStyle: { color: 'rgba(255, 255, 255, 0.22)', width: 1 },
+          }
+        : undefined,
       tooltip: {
         trigger: 'axis',
         backgroundColor: 'rgba(38, 38, 42, 0.92)',
@@ -219,127 +398,180 @@ export function MainPulseChart({ points, preemptions, range }: MainPulseChartPro
         formatter: (params: unknown) => {
           const list = Array.isArray(params) ? params : [];
           if (list.length === 0) return '';
-          const first = list[0] as { value?: [number, number] };
-          const ts = first?.value?.[0] ?? 0;
-          const timeStr = formatTimeClock(ts, true);
-          let html = `<div style="font-weight:600;margin-bottom:6px;color:rgba(235,235,245,0.55);font-size:11px">${timeStr}</div>`;
-          for (const item of list as Array<{ seriesName: string; color: string; value: [number, number] }>) {
-            if (item.seriesName === '时间轴锚点') continue;
-            const unit = item.seriesName.includes('KV') ? '%' : ' tok/s';
-            const val = item.value?.[1] !== undefined ? item.value[1].toFixed(1) : '--';
-            html += `<div style="display:flex;justify-content:space-between;align-items:center;gap:16px;margin:2px 0">
-              <span style="color:rgba(245,245,247,0.85)"><span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:${item.color};margin-right:7px"></span>${item.seriesName}</span>
-              <span style="font-variant-numeric:tabular-nums;font-weight:600;color:#F5F5F7">${val}${unit}</span>
+          const first = list[0] as { axisValue?: number; value?: [number, number | null] };
+          const ts =
+            typeof first?.axisValue === 'number'
+              ? first.axisValue
+              : (first?.value?.[0] ?? 0);
+
+          const nearestPt = findNearestPoint(points, ts);
+          const bucket = showPreemptPane ? findBucketAt(preemptSummary.buckets, ts) : null;
+          const displayTs = nearestPt ? nearestPt.ts : ts;
+          const timeStr = formatTimeClock(displayTs, true);
+
+          let headerRange = '';
+          if (bucket) {
+            const bStart = formatTimeClock(bucket.startTs, withSec);
+            const bEnd = formatTimeClock(bucket.endTs, withSec);
+            headerRange = `<span style="margin-left:8px;font-weight:400;color:rgba(235,235,245,0.38)">${bStart}–${bEnd}</span>`;
+          }
+
+          let html = `<div style="font-weight:600;margin-bottom:6px;color:rgba(235,235,245,0.65);font-size:11px">${timeStr}${headerRange}</div>`;
+
+          if (nearestPt) {
+            if (visible.gen) {
+              html += `<div style="display:flex;justify-content:space-between;align-items:center;gap:16px;margin:2px 0">
+                <span style="color:rgba(245,245,247,0.85)"><span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:#30D158;margin-right:7px"></span>生成吞吐</span>
+                <span style="font-variant-numeric:tabular-nums;font-weight:600;color:#F5F5F7">${nearestPt.genTokPerSec.toFixed(1)} tok/s</span>
+              </div>`;
+            }
+            if (visible.prompt) {
+              html += `<div style="display:flex;justify-content:space-between;align-items:center;gap:16px;margin:2px 0">
+                <span style="color:rgba(245,245,247,0.85)"><span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:#0A84FF;margin-right:7px"></span>提示词吞吐</span>
+                <span style="font-variant-numeric:tabular-nums;font-weight:600;color:#F5F5F7">${nearestPt.promptTokPerSec.toFixed(1)} tok/s</span>
+              </div>`;
+            }
+            if (visible.kv) {
+              const peakSuffix =
+                nearestPt.maxKvCachePct > nearestPt.kvCachePct + 0.5
+                  ? ` <span style="font-weight:400;font-size:11px;color:rgba(255,159,10,0.8)">(峰值 ${nearestPt.maxKvCachePct.toFixed(1)}%)</span>`
+                  : '';
+              html += `<div style="display:flex;justify-content:space-between;align-items:center;gap:16px;margin:2px 0">
+                <span style="color:rgba(245,245,247,0.85)"><span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:#FF9F0A;margin-right:7px"></span>KV 使用率</span>
+                <span style="font-variant-numeric:tabular-nums;font-weight:600;color:#F5F5F7">${nearestPt.kvCachePct.toFixed(1)}%${peakSuffix}</span>
+              </div>`;
+            }
+          }
+
+          if (showPreemptPane && bucket) {
+            const countRounded = Math.round(bucket.count);
+            const hasSpike = countRounded > 0;
+            const secondNote =
+              withSec && nearestPt && nearestPt.deltaPreemptions > 0
+                ? `<span style="margin-left:6px;font-weight:500;color:rgba(255,105,97,0.85)">该秒 +${Math.round(nearestPt.deltaPreemptions)}</span>`
+                : '';
+
+            html += `<div style="margin-top:6px;padding-top:6px;border-top:1px solid rgba(255,255,255,0.1);display:flex;justify-content:space-between;align-items:center;gap:16px;font-size:11px">
+              <span style="color:rgba(245,245,247,0.8)"><span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:${hasSpike ? '#FF453A' : 'rgba(255,255,255,0.28)'};margin-right:7px"></span>桶内抢占 (${preemptSummary.bucketLabel})</span>
+              <span style="font-variant-numeric:tabular-nums;font-weight:600;color:${hasSpike ? '#FF6961' : 'rgba(235,235,245,0.45)'}">${hasSpike ? `+${countRounded} 次` : '0 次'}${secondNote}</span>
             </div>`;
           }
-          const nearEvs = visiblePreemptions.filter((e) => Math.abs(e.ts - ts) <= (withSec ? 1000 : 30000));
-          if (nearEvs.length > 0) {
-            const sumD = nearEvs.reduce((a, b) => a + b.delta, 0);
-            html += `<div style="margin-top:7px;padding-top:6px;border-top:1px solid rgba(255,255,255,0.1);color:#FF6961;font-weight:600;font-size:11px">
-              抢占尖刺：+${Math.round(sumD)} 次（KV ${nearEvs[0].kvCachePct.toFixed(1)}%）
-            </div>`;
-          }
+
           return html;
         },
       },
-      xAxis: {
-        type: 'time',
-        boundaryGap: false,
-        axisLine: { show: false },
-        axisTick: { show: false },
-        axisLabel: {
-          color: 'rgba(235, 235, 245, 0.38)',
-          fontSize: 10,
-          formatter: (val: number) => formatTimeAxis(val, spanMs),
-        },
-        splitLine: { show: false },
-      },
-      yAxis: [
-        {
-          type: 'value',
-          show: showThroughputAxis,
-          name: 'tok/s',
-          nameTextStyle: { color: 'rgba(235, 235, 245, 0.35)', fontSize: 10, align: 'right' },
-          axisLine: { show: false },
-          axisTick: { show: false },
-          axisLabel: { color: 'rgba(235, 235, 245, 0.45)', fontSize: 10 },
-          splitLine: { lineStyle: { color: 'rgba(255, 255, 255, 0.055)' } },
-          min: 0,
-        },
-        {
-          type: 'value',
-          show: visible.kv,
-          name: 'KV %',
-          nameTextStyle: { color: 'rgba(235, 235, 245, 0.35)', fontSize: 10, align: 'left' },
-          min: 0,
-          max: 100,
-          interval: 25,
-          axisLine: { show: false },
-          axisTick: { show: false },
-          axisLabel: { color: 'rgba(235, 235, 245, 0.45)', fontSize: 10, formatter: '{value}%' },
-          splitLine: { show: false },
-        },
-      ],
+      xAxis: xAxes,
+      yAxis: yAxes,
       series: seriesList,
+      graphic: showQuietHint
+        ? [
+            {
+              type: 'text',
+              left: 'center',
+              top: dualPane ? '84%' : '48%',
+              silent: true,
+              style: {
+                text: '当前窗口无抢占事件',
+                fill: 'rgba(235, 235, 245, 0.32)',
+                fontSize: 11,
+                fontWeight: 500,
+              },
+            },
+          ]
+        : undefined,
     };
-  }, [points, preemptions, withSec, spanMs, visible]);
+  }, [
+    allHidden,
+    dualPane,
+    hasMain,
+    kvSmoothed,
+    points,
+    preemptSummary,
+    showPreemptPane,
+    spanMs,
+    visible,
+    withSec,
+  ]);
 
   const toggles: Array<{
     key: keyof SeriesVisibility;
     label: string;
     dotClass: string;
-    isLine?: boolean;
+    isBars?: boolean;
   }> = [
     { key: 'gen', label: '生成吞吐', dotClass: 'bg-[#30D158]' },
     { key: 'prompt', label: '提示词吞吐', dotClass: 'bg-[#0A84FF]' },
     { key: 'kv', label: 'KV 使用率', dotClass: 'bg-[#FF9F0A]' },
-    { key: 'preemptions', label: '抢占标记', dotClass: 'bg-[#FF453A]', isLine: true },
+    { key: 'preemptions', label: '抢占频率', dotClass: 'bg-[#FF453A]', isBars: true },
   ];
 
   return (
     <div className="apple-card flex flex-col p-4 min-h-0">
       <div className="flex items-center justify-between gap-2 mb-1 shrink-0">
-        <div className="flex items-center gap-1.5">
-          <span className="text-[13px] font-semibold text-[#F5F5F7] tracking-tight">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <span className="text-[13px] font-semibold text-[#F5F5F7] tracking-tight shrink-0">
             吞吐与 KV 压力主脉搏
           </span>
           <InfoTip
-            title="吞吐量与 KV Cache 关联波形"
-            formula="左轴：Token 吞吐 (tok/s) · 右轴：KV 使用率 (%)"
-            description="将生成/提示词吞吐与 KV Cache 使用率叠加展示，配合 70%/85% 警戒虚线与抢占红线标记；点击右上角图例可单独显示或隐藏任意指标以聚焦细节。"
+            title="吞吐、KV 曲线与抢占频率关联波形"
+            formula="上区：吞吐 (tok/s) + 平滑 KV (%) · 下区：分桶抢占频率 (次/桶)"
+            description="KV 使用率采用连续实线与自适应高斯降噪（悬停浮层保留未平滑原始精确值，85% 以上标记高危区）；下方独立泳道按时间窗口自动分桶统计抢占次数与峰值，避免高负载风暴下红线遮挡曲线。点击右上角图例可独立开关任意指标。"
           />
-          <span className="text-[11px] text-white/35 ml-1">点击图例可开关指标</span>
+          <span className="text-[11px] text-white/35 ml-1 truncate">点击图例可开关指标</span>
         </div>
 
-        <div className="flex items-center gap-1.5 text-[11px] shrink-0 select-none" role="group" aria-label="波形指标开关">
-          {toggles.map((item) => {
-            const active = visible[item.key];
-            return (
-              <button
-                key={item.key}
-                type="button"
-                aria-pressed={active}
-                onClick={() => toggleSeries(item.key)}
-                className={`flex items-center gap-1.5 px-2 py-0.5 rounded-full border transition-all cursor-pointer ${
-                  active
-                    ? 'bg-white/[0.07] border-white/[0.12] text-white/85 hover:bg-white/[0.12]'
-                    : 'bg-transparent border-white/[0.04] text-white/30 opacity-50 hover:opacity-80'
-                }`}
-              >
-                {item.isLine ? (
-                  <span className={`w-0.5 h-2.5 rounded-full ${item.dotClass}`} />
-                ) : (
-                  <span className={`w-2 h-2 rounded-full ${item.dotClass}`} />
-                )}
-                <span>{item.label}</span>
-              </button>
-            );
-          })}
+        <div className="flex items-center gap-2 shrink-0">
+          {preemptSummary.totalCount > 0 && (
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#FF453A]/15 border border-[#FF453A]/30 text-[#FF6961] text-[11px] font-medium tabular-nums">
+              <span className="w-1.5 h-1.5 rounded-full bg-[#FF453A]" />
+              窗内抢占 {Math.round(preemptSummary.totalCount)} 次 · {formatRatePerMin(preemptSummary.ratePerMin)}
+            </span>
+          )}
+
+          <div
+            className="flex items-center gap-1.5 text-[11px] shrink-0 select-none"
+            role="group"
+            aria-label="波形指标开关"
+          >
+            {toggles.map((item) => {
+              const active = visible[item.key];
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => toggleSeries(item.key)}
+                  className={`flex items-center gap-1.5 px-2 py-0.5 rounded-full border transition-all cursor-pointer ${
+                    active
+                      ? 'bg-white/[0.07] border-white/[0.12] text-white/85 hover:bg-white/[0.12]'
+                      : 'bg-transparent border-white/[0.04] text-white/30 opacity-50 hover:opacity-80'
+                  }`}
+                >
+                  {item.isBars ? (
+                    <span className="inline-flex items-end gap-[1.5px] h-2.5" aria-hidden="true">
+                      <span className={`w-[2px] h-1.5 rounded-[1px] ${item.dotClass}`} />
+                      <span className={`w-[2px] h-2.5 rounded-[1px] ${item.dotClass}`} />
+                      <span className={`w-[2px] h-1 rounded-[1px] ${item.dotClass}`} />
+                    </span>
+                  ) : (
+                    <span className={`w-2 h-2 rounded-full ${item.dotClass}`} />
+                  )}
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </div>
         </div>
       </div>
 
       <div className="flex-1 min-h-0 w-full">
-        <EChartBox option={option} />
+        {allHidden ? (
+          <div className="h-full w-full flex items-center justify-center text-xs text-white/40">
+            点击右上角图例选择要展示的监控指标
+          </div>
+        ) : (
+          <EChartBox option={option} />
+        )}
       </div>
     </div>
   );
