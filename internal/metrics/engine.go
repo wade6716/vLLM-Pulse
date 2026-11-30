@@ -35,21 +35,24 @@ type NodeEngine struct {
 	ring        *DualRingBuffer
 	persistence Persistence
 
-	counters          map[counterKey]counterState
-	status            string
-	lastError         string
-	scrapeDurationMs  int64
-	modelName         string
-	uptimeSec         int64
-	hasSpecDecode     bool
-	lastPreemptionTs  int64
-	totalGenTokens    float64
-	totalPromptTokens float64
-	totalPreemptions  float64
-	lastIngestMs      int64
-	lastAlertLevel    string
-	lastAlertReasons  []string
-	ext               *ExtendedMetrics
+	counters            map[counterKey]counterState
+	status              string
+	lastError           string
+	scrapeDurationMs    int64
+	scrapeMode          string
+	effectiveIntervalMs int64
+	lastTickActive      bool
+	modelName           string
+	uptimeSec           int64
+	hasSpecDecode       bool
+	lastPreemptionTs    int64
+	totalGenTokens      float64
+	totalPromptTokens   float64
+	totalPreemptions    float64
+	lastIngestMs        int64
+	lastAlertLevel      string
+	lastAlertReasons    []string
+	ext                 *ExtendedMetrics
 }
 
 // NewNodeEngine initializes a NodeEngine for the given node configuration.
@@ -60,14 +63,35 @@ func NewNodeEngine(cfg config.NodeConfig, retentionHours int, dynamic bool) *Nod
 // NewNodeEngineWithConfig initializes a NodeEngine with exact retention, scrape interval, and optional persistence.
 func NewNodeEngineWithConfig(cfg config.NodeConfig, retention time.Duration, interval time.Duration, dynamic bool, persistence Persistence) *NodeEngine {
 	return &NodeEngine{
-		cfg:            cfg,
-		dynamic:        dynamic,
-		ring:           NewDualRingBufferWithInterval(retention, interval),
-		persistence:    persistence,
-		counters:       make(map[counterKey]counterState, 64),
-		status:         "OFFLINE",
-		lastAlertLevel: "normal",
+		cfg:                 cfg,
+		dynamic:             dynamic,
+		ring:                NewDualRingBufferWithInterval(retention, interval),
+		persistence:         persistence,
+		counters:            make(map[counterKey]counterState, 64),
+		status:              "OFFLINE",
+		scrapeMode:          "active",
+		effectiveIntervalMs: interval.Milliseconds(),
+		lastAlertLevel:      "normal",
 	}
+}
+
+// SetScrapeState updates the current adaptive polling mode and effective interval for this node.
+func (e *NodeEngine) SetScrapeState(mode string, intervalMs int64) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if mode != "" {
+		e.scrapeMode = mode
+	}
+	if intervalMs > 0 {
+		e.effectiveIntervalMs = intervalMs
+	}
+}
+
+// LastTickActive reports whether the most recent scrape observed active or pending work.
+func (e *NodeEngine) LastTickActive() bool {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.lastTickActive
 }
 
 // Ingest processes one scrape of Prometheus samples at timestampMs (epoch ms).
@@ -83,7 +107,7 @@ func (e *NodeEngine) Ingest(timestampMs int64, samples []promparse.Sample, scrap
 	intervalSec := 1.0
 	if e.lastIngestMs > 0 && timestampMs > e.lastIngestMs {
 		diff := float64(timestampMs-e.lastIngestMs) / 1000.0
-		if diff >= 0.2 && diff <= 60.0 {
+		if diff >= 0.2 && diff <= 120.0 {
 			intervalSec = diff
 		}
 	}
@@ -970,7 +994,12 @@ func (e *NodeEngine) Ingest(timestampMs int64, samples []promparse.Sample, scrap
 	winReqError := win30.ReqError + deltaReqError
 	winReqRep := win30.ReqRepetition + deltaReqRep
 	winReqTotal := winReqStop + winReqLength + winReqAbort + winReqError + winReqRep
+	deltaReqTotal := deltaReqStop + deltaReqLength + deltaReqAbort + deltaReqError + deltaReqRep
+	cumReqTotal := reqStopTotal + reqLengthTotal + reqAbortTotal + reqErrorTotal + reqRepTotal
 	curTick.Point.ReqPerSec = round2(winReqTotal / elapsed30)
+	curTick.Point.DeltaRequests = deltaReqTotal
+	curTick.Point.TotalRequests = cumReqTotal
+	e.lastTickActive = runningSum > 0 || waitingSum > 0 || genDeltaSum > 0 || promptDeltaSum > 0 || deltaReqTotal > 0 || preemptDeltaSum > 0
 
 	if e.hasSpecDecode {
 		win30.SpecDrafts += deltaSpecDrafts
@@ -1284,6 +1313,7 @@ func (e *NodeEngine) MarkOffline(timestampMs int64, scrapeDurationMs int64, errM
 	e.status = "OFFLINE"
 	e.scrapeDurationMs = scrapeDurationMs
 	e.lastError = errMsg
+	e.lastTickActive = false
 	e.lastAlertLevel = "critical"
 	e.lastAlertReasons = []string{"node offline"}
 }
@@ -1308,13 +1338,15 @@ func (e *NodeEngine) Summary() NodeSummary {
 	}
 
 	return NodeSummary{
-		ID:                e.cfg.ID,
-		Name:              e.cfg.Name,
-		URL:               e.cfg.URL,
-		ModelName:         model,
-		Status:            e.status,
-		ScrapeDurationMs:  e.scrapeDurationMs,
-		UptimeSec:         e.uptimeSec,
+		ID:                  e.cfg.ID,
+		Name:                e.cfg.Name,
+		URL:                 e.cfg.URL,
+		ModelName:           model,
+		Status:              e.status,
+		ScrapeDurationMs:    e.scrapeDurationMs,
+		ScrapeMode:          e.scrapeMode,
+		EffectiveIntervalMs: e.effectiveIntervalMs,
+		UptimeSec:           e.uptimeSec,
 		LastError:         e.lastError,
 		HasSpecDecode:     e.hasSpecDecode,
 		Dynamic:           e.dynamic,
@@ -1724,11 +1756,13 @@ func (r *Registry) ClusterSummary() NodeSummary {
 	models := make(map[string]struct{})
 	onlineCount := 0
 	var (
-		sumScrapeMs  int64
-		maxUptime    int64
-		sumGenTok    float64
-		sumPromptTok float64
-		lastPreTs    int64
+		sumScrapeMs     int64
+		maxUptime       int64
+		sumGenTok       float64
+		sumPromptTok    float64
+		lastPreTs       int64
+		anyActiveMode   bool
+		minEffectiveMs  int64
 	)
 
 	var (
@@ -1800,6 +1834,12 @@ func (r *Registry) ClusterSummary() NodeSummary {
 		if s.Status == "ONLINE" && s.Latest != nil {
 			onlineCount++
 			sumScrapeMs += s.ScrapeDurationMs
+			if s.ScrapeMode != "idle" {
+				anyActiveMode = true
+			}
+			if s.EffectiveIntervalMs > 0 && (minEffectiveMs == 0 || s.EffectiveIntervalMs < minEffectiveMs) {
+				minEffectiveMs = s.EffectiveIntervalMs
+			}
 			pt := *s.Latest
 			if pt.TimestampMs > newestTs {
 				newestTs = pt.TimestampMs
@@ -1807,6 +1847,8 @@ func (r *Registry) ClusterSummary() NodeSummary {
 			aggPoint.GenTokPerSec = round2(aggPoint.GenTokPerSec + pt.GenTokPerSec)
 			aggPoint.PromptTokPerSec = round2(aggPoint.PromptTokPerSec + pt.PromptTokPerSec)
 			aggPoint.ReqPerSec = round2(aggPoint.ReqPerSec + pt.ReqPerSec)
+			aggPoint.DeltaRequests += pt.DeltaRequests
+			aggPoint.TotalRequests += pt.TotalRequests
 			aggPoint.Running = round2(aggPoint.Running + pt.Running)
 			aggPoint.Waiting = round2(aggPoint.Waiting + pt.Waiting)
 			aggPoint.WaitingCapacity = round2(aggPoint.WaitingCapacity + pt.WaitingCapacity)
@@ -2045,6 +2087,12 @@ func (r *Registry) ClusterSummary() NodeSummary {
 		}
 		cluster.Status = "ONLINE"
 		cluster.ScrapeDurationMs = sumScrapeMs / int64(onlineCount)
+		if anyActiveMode {
+			cluster.ScrapeMode = "active"
+		} else {
+			cluster.ScrapeMode = "idle"
+		}
+		cluster.EffectiveIntervalMs = minEffectiveMs
 		aggPoint.TimestampMs = newestTs
 		aggPoint.KvCachePct = round2(sumKV / float64(onlineCount))
 		aggPoint.MaxKvCachePct = round2(maxKV)
@@ -2389,16 +2437,17 @@ func downsamplePoints(pts []MetricPoint, maxPts int) []MetricPoint {
 		chunk := pts[i:end]
 		n := float64(len(chunk))
 		var (
-			sumGen, sumPrompt, sumReq, sumRun, sumWait, sumCap, sumDef float64
-			sumKV, maxKV, sumDeltaPre                                  float64
-			hasReason                                                  bool
-			preSum, preCnt                                             float64
-			latAcc                                                     pointLatAccum
+			sumGen, sumPrompt, sumReq, sumDeltaReq, sumRun, sumWait, sumCap, sumDef float64
+			sumKV, maxKV, sumDeltaPre                                               float64
+			hasReason                                                               bool
+			preSum, preCnt                                                          float64
+			latAcc                                                                  pointLatAccum
 		)
 		for _, p := range chunk {
 			sumGen += p.GenTokPerSec
 			sumPrompt += p.PromptTokPerSec
 			sumReq += p.ReqPerSec
+			sumDeltaReq += p.DeltaRequests
 			sumRun += p.Running
 			sumWait += p.Waiting
 			sumCap += p.WaitingCapacity
@@ -2426,6 +2475,8 @@ func downsamplePoints(pts []MetricPoint, maxPts int) []MetricPoint {
 			GenTokPerSec:       round2(sumGen / n),
 			PromptTokPerSec:    round2(sumPrompt / n),
 			ReqPerSec:          round2(sumReq / n),
+			DeltaRequests:      sumDeltaReq,
+			TotalRequests:      last.TotalRequests,
 			Running:            round2(sumRun / n),
 			Waiting:            round2(sumWait / n),
 			WaitingCapacity:    round2(sumCap / n),
@@ -2627,6 +2678,8 @@ func (r *Registry) clusterSnapshotRange(rangeStr string, useLowFreq bool, bucket
 		gen             float64
 		prompt          float64
 		req             float64
+		deltaReq        float64
+		totalReq        float64
 		running         float64
 		waiting         float64
 		waitingCap      float64
@@ -2658,6 +2711,8 @@ func (r *Registry) clusterSnapshotRange(rangeStr string, useLowFreq bool, bucket
 			acc.gen += p.GenTokPerSec
 			acc.prompt += p.PromptTokPerSec
 			acc.req += p.ReqPerSec
+			acc.deltaReq += p.DeltaRequests
+			acc.totalReq += p.TotalRequests
 			acc.running += p.Running
 			acc.waiting += p.Waiting
 			acc.waitingCap += p.WaitingCapacity
@@ -2693,6 +2748,8 @@ func (r *Registry) clusterSnapshotRange(rangeStr string, useLowFreq bool, bucket
 			GenTokPerSec:       round2(acc.gen),
 			PromptTokPerSec:    round2(acc.prompt),
 			ReqPerSec:          round2(acc.req),
+			DeltaRequests:      acc.deltaReq,
+			TotalRequests:      acc.totalReq,
 			Running:            round2(acc.running),
 			Waiting:            round2(acc.waiting),
 			WaitingCapacity:    round2(acc.waitingCap),

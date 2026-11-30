@@ -7,6 +7,7 @@ import { KpiRow } from './components/KpiRow';
 import { KvPreemptionPanel } from './components/KvPreemptionPanel';
 import { LatencyChart } from './components/LatencyChart';
 import { MainPulseChart } from './components/MainPulseChart';
+import { ScrapeSettingsModal } from './components/ScrapeSettingsModal';
 import { TopBar } from './components/TopBar';
 import { useMetricsStream } from './hooks/useMetricsStream';
 import { useTvRotation } from './hooks/useTvRotation';
@@ -25,6 +26,7 @@ export function App() {
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [historyModalOpen, setHistoryModalOpen] = useState(false);
   const [allMetricsOpen, setAllMetricsOpen] = useState(false);
+  const [scrapeModalOpen, setScrapeModalOpen] = useState(false);
 
   const {
     nodes,
@@ -40,6 +42,7 @@ export function App() {
     nowMs,
     addNode,
     deleteNode,
+    updateScrapeSettings,
   } = useMetricsStream(activeNodeId, range, customRange);
 
   // 单节点配置时默认直接展示该节点
@@ -192,6 +195,7 @@ export function App() {
         onClearCustomRange={handleClearCustomRange}
         onOpenHistoryModal={() => setHistoryModalOpen(true)}
         onOpenAllMetrics={() => setAllMetricsOpen(true)}
+        onOpenScrapeSettings={() => setScrapeModalOpen(true)}
         tvRotate={tvRotate}
         onToggleTvRotate={() => setTvRotate(!tvRotate)}
         lockedByAlert={lockedByAlert}
@@ -254,6 +258,15 @@ export function App() {
         onClose={() => setAllMetricsOpen(false)}
         summary={displaySummary}
         activeNodeLabel={activeNodeLabel}
+      />
+
+      <ScrapeSettingsModal
+        open={scrapeModalOpen}
+        onClose={() => setScrapeModalOpen(false)}
+        current={runtimeInfo?.scrape}
+        onSave={async (next) => {
+          await updateScrapeSettings(next);
+        }}
       />
     </main>
   );

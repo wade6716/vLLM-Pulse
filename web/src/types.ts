@@ -17,6 +17,8 @@ export interface MetricPoint {
   genTokPerSec: number;
   promptTokPerSec: number;
   reqPerSec?: number;
+  deltaRequests?: number;
+  totalRequests?: number;
   running: number;
   waiting: number;
   waitingCapacity: number;
@@ -239,6 +241,8 @@ export interface NodeSummary {
   modelName: string;
   status: 'ONLINE' | 'OFFLINE';
   scrapeDurationMs: number;
+  scrapeMode?: 'active' | 'idle' | string;
+  effectiveIntervalMs?: number;
   uptimeSec: number;
   lastError?: string;
   hasSpecDecode: boolean;
@@ -268,8 +272,16 @@ export interface StorageStats {
   diskUsageBytes: number;
 }
 
+export interface ScrapeSettings {
+  intervalMs: number;
+  adaptive: boolean;
+  idleIntervalMs: number;
+  idleAfterSec: number;
+}
+
 export interface RuntimeInfo {
   scrapeIntervalMs: number;
+  scrape?: ScrapeSettings;
   retentionSec: number;
   storage: StorageStats;
 }

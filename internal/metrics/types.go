@@ -22,6 +22,8 @@ type MetricPoint struct {
 	GenTokPerSec       float64             `json:"genTokPerSec"`
 	PromptTokPerSec    float64             `json:"promptTokPerSec"`
 	ReqPerSec          float64             `json:"reqPerSec,omitempty"`
+	DeltaRequests      float64             `json:"deltaRequests,omitempty"`
+	TotalRequests      float64             `json:"totalRequests,omitempty"`
 	Running            float64             `json:"running"`
 	Waiting            float64             `json:"waiting"`
 	WaitingCapacity    float64             `json:"waitingCapacity"`
@@ -251,13 +253,15 @@ type PreemptionEvent struct {
 
 // NodeSummary describes current health, metadata, alert status, and latest metrics for a node or cluster.
 type NodeSummary struct {
-	ID                string       `json:"id"`
-	Name              string       `json:"name"`
-	URL               string       `json:"url"`
-	ModelName         string       `json:"modelName"`
-	Status            string       `json:"status"` // ONLINE | OFFLINE
-	ScrapeDurationMs  int64        `json:"scrapeDurationMs"`
-	UptimeSec         int64        `json:"uptimeSec"`
+	ID                  string           `json:"id"`
+	Name                string           `json:"name"`
+	URL                 string           `json:"url"`
+	ModelName           string           `json:"modelName"`
+	Status              string           `json:"status"` // ONLINE | OFFLINE
+	ScrapeDurationMs    int64            `json:"scrapeDurationMs"`
+	ScrapeMode          string           `json:"scrapeMode,omitempty"` // active | idle
+	EffectiveIntervalMs int64            `json:"effectiveIntervalMs,omitempty"`
+	UptimeSec           int64            `json:"uptimeSec"`
 	LastError         string       `json:"lastError,omitempty"`
 	HasSpecDecode     bool         `json:"hasSpecDecode"`
 	Dynamic           bool         `json:"dynamic"`
@@ -300,11 +304,20 @@ type StorageStats struct {
 	DiskUsageBytes     int64  `json:"diskUsageBytes"`
 }
 
+// ScrapeSettings exposes configurable active/adaptive polling parameters.
+type ScrapeSettings struct {
+	IntervalMs     int64 `json:"intervalMs"`
+	Adaptive       bool  `json:"adaptive"`
+	IdleIntervalMs int64 `json:"idleIntervalMs"`
+	IdleAfterSec   int64 `json:"idleAfterSec"`
+}
+
 // RuntimeInfo surfaces active polling & storage settings to the API and UI.
 type RuntimeInfo struct {
-	ScrapeIntervalMs int64        `json:"scrapeIntervalMs"`
-	RetentionSec     int64        `json:"retentionSec"`
-	Storage          StorageStats `json:"storage"`
+	ScrapeIntervalMs int64          `json:"scrapeIntervalMs"`
+	Scrape           ScrapeSettings `json:"scrape"`
+	RetentionSec     int64          `json:"retentionSec"`
+	Storage          StorageStats   `json:"storage"`
 }
 
 // NodePersistedState stores crash-safe recent state for fast restart hydration.

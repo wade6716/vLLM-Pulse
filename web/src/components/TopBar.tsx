@@ -30,6 +30,7 @@ interface TopBarProps {
   onClearCustomRange: () => void;
   onOpenHistoryModal: () => void;
   onOpenAllMetrics: () => void;
+  onOpenScrapeSettings: () => void;
   tvRotate: boolean;
   onToggleTvRotate: () => void;
   lockedByAlert: boolean;
@@ -66,6 +67,7 @@ export function TopBar({
   onClearCustomRange,
   onOpenHistoryModal,
   onOpenAllMetrics,
+  onOpenScrapeSettings,
   tvRotate,
   onToggleTvRotate,
   lockedByAlert,
@@ -111,9 +113,18 @@ export function TopBar({
   };
 
   const isCustom = range === 'custom' && customRange !== null;
-  const scrapeIntervalLabel = runtimeInfo
-    ? `${(runtimeInfo.scrapeIntervalMs / 1000).toFixed(runtimeInfo.scrapeIntervalMs % 1000 === 0 ? 0 : 1)}s`
-    : '1s';
+  const activeMs = runtimeInfo?.scrape?.intervalMs ?? runtimeInfo?.scrapeIntervalMs ?? 1000;
+  const effectiveMs = summary?.effectiveIntervalMs && summary.effectiveIntervalMs > 0 ? summary.effectiveIntervalMs : activeMs;
+  const isIdleMode = summary?.scrapeMode === 'idle' && isOnline;
+  const fmtInterval = (ms: number) =>
+    ms >= 1000
+      ? `${(ms / 1000).toFixed(ms % 1000 === 0 ? 0 : 1)}s`
+      : `${ms}ms`;
+  const scrapeIntervalLabel = fmtInterval(activeMs);
+  const effectiveIntervalLabel = fmtInterval(effectiveMs);
+  const adaptiveSummaryText = runtimeInfo?.scrape?.adaptive
+    ? `自适应已开启（空闲 ${runtimeInfo.scrape.idleAfterSec}s 后降频至 ${fmtInterval(runtimeInfo.scrape.idleIntervalMs)}，有请求立即恢复）`
+    : '固定周期采样（自适应未开启）';
   const retentionLabel = formatRetentionLabel(runtimeInfo?.retentionSec);
   const storageText = runtimeInfo?.storage?.enabled
     ? `持久化已启用（${formatBytes(runtimeInfo.storage.diskUsageBytes)} / 上限 ${runtimeInfo.storage.maxDiskMB > 0 ? `${runtimeInfo.storage.maxDiskMB}MB` : '不限'}）`
@@ -254,21 +265,40 @@ export function TopBar({
 
       {/* 右侧：在线呼吸状态 + 7 档时间窗 + 历史查询 + 一键复制 + 全屏 */}
       <div className="flex items-center gap-1.5 shrink-0">
-        <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-white/[0.04] border border-white/[0.06]">
-          <span
-            className={`w-2 h-2 rounded-full ${
-              isOnline ? 'bg-[#30D158] animate-live-breathe' : 'bg-[#FF453A]'
-            }`}
-          />
-          <span className={`text-xs font-medium ${isOnline ? 'text-[#30D158]' : 'text-[#FF453A]'}`}>
-            {isOnline ? '在线' : sseConnected ? '离线' : '同步中'}
-          </span>
-          <span className="text-white/15">·</span>
-          <span className="text-xs text-white/55 tabular-nums">{scrapeMs}ms</span>
+        <div className="flex items-center gap-1 px-2 py-1 rounded-xl bg-white/[0.04] border border-white/[0.06]">
+          <button
+            type="button"
+            onClick={onOpenScrapeSettings}
+            title="点击调整 /metrics 采集间隔与无请求自动降频策略"
+            className="flex items-center gap-1.5 cursor-pointer hover:opacity-90 transition-opacity"
+          >
+            <span
+              className={`w-2 h-2 rounded-full ${
+                !isOnline
+                  ? 'bg-[#FF453A]'
+                  : isIdleMode
+                    ? 'bg-[#5AC8FA]'
+                    : 'bg-[#30D158] animate-live-breathe'
+              }`}
+            />
+            <span className={`text-xs font-medium ${isOnline ? (isIdleMode ? 'text-[#5AC8FA]' : 'text-[#30D158]') : 'text-[#FF453A]'}`}>
+              {isOnline ? '在线' : sseConnected ? '离线' : '同步中'}
+            </span>
+            <span className="text-white/15">·</span>
+            <span className="text-xs text-white/55 tabular-nums">{scrapeMs}ms</span>
+            <span className="text-white/15">·</span>
+            <span
+              className={`text-[11px] font-medium tabular-nums ${
+                isIdleMode ? 'text-[#64D2FF]' : 'text-white/70'
+              }`}
+            >
+              {isIdleMode ? `节能 ${effectiveIntervalLabel}` : effectiveIntervalLabel}
+            </span>
+          </button>
           <InfoTip
-            title="采集频率与历史存储"
-            formula={`监测频率 ${scrapeIntervalLabel} · 最长保存 ${retentionLabel}`}
-            description={`单次 GET /metrics 耗时 ${scrapeMs}ms。当前存储状态：${storageText}，并支持定期自动清理过期分片。`}
+            title="采集频率、自适应策略与历史存储"
+            formula={`活跃 ${scrapeIntervalLabel} · 当前 ${isIdleMode ? `节能 ${effectiveIntervalLabel}` : effectiveIntervalLabel} · 保存 ${retentionLabel}`}
+            description={`单次 GET /metrics 耗时 ${scrapeMs}ms。${adaptiveSummaryText}。点击左侧状态胶囊可在线调整间隔。存储状态：${storageText}。`}
           />
         </div>
 

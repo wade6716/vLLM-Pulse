@@ -25,9 +25,10 @@ var safeIDRe = regexp.MustCompile(`[^a-zA-Z0-9._-]+`)
 
 // PersistedState is saved atomically to state.json on flush and graceful shutdown.
 type PersistedState struct {
-	SavedAtMs    int64                                 `json:"savedAtMs"`
-	Nodes        map[string]metrics.NodePersistedState `json:"nodes"`
-	DynamicNodes []config.NodeConfig                   `json:"dynamicNodes,omitempty"`
+	SavedAtMs      int64                                 `json:"savedAtMs"`
+	Nodes          map[string]metrics.NodePersistedState `json:"nodes"`
+	DynamicNodes   []config.NodeConfig                   `json:"dynamicNodes,omitempty"`
+	ScrapeSettings *metrics.ScrapeSettings               `json:"scrapeSettings,omitempty"`
 }
 
 // Store implements crash-safe, zero-dependency JSONL sharded persistence with TTL and disk quota cleanup.

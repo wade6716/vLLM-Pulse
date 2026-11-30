@@ -25,10 +25,13 @@ type ServerConfig struct {
 	Port int    `yaml:"port"`
 }
 
-// ScrapeConfig configures polling interval and per-request HTTP timeout.
+// ScrapeConfig configures polling interval, adaptive idle throttling, and per-request HTTP timeout.
 type ScrapeConfig struct {
-	Interval time.Duration `yaml:"interval"`
-	Timeout  time.Duration `yaml:"timeout"`
+	Interval     time.Duration `yaml:"interval"`
+	Timeout      time.Duration `yaml:"timeout"`
+	Adaptive     bool          `yaml:"adaptive"`
+	IdleInterval time.Duration `yaml:"idle_interval"`
+	IdleAfter    time.Duration `yaml:"idle_after"`
 }
 
 // StorageConfig configures optional disk persistence, retention TTL, and automatic cleanup.
@@ -67,8 +70,11 @@ func DefaultConfig() Config {
 			Port: 8080,
 		},
 		Scrape: ScrapeConfig{
-			Interval: time.Second,
-			Timeout:  2 * time.Second,
+			Interval:     time.Second,
+			Timeout:      2 * time.Second,
+			Adaptive:     true,
+			IdleInterval: 10 * time.Second,
+			IdleAfter:    30 * time.Second,
 		},
 		Storage: StorageConfig{
 			Retention:       DefaultRetention,
@@ -103,6 +109,12 @@ func LoadFile(path string) (Config, error) {
 	if cfg.Scrape.Timeout <= 0 {
 		cfg.Scrape.Timeout = 2 * time.Second
 	}
+	if cfg.Scrape.IdleInterval <= 0 {
+		cfg.Scrape.IdleInterval = 10 * time.Second
+	}
+	if cfg.Scrape.IdleAfter <= 0 {
+		cfg.Scrape.IdleAfter = 30 * time.Second
+	}
 	if cfg.Storage.CleanupInterval <= 0 {
 		cfg.Storage.CleanupInterval = time.Hour
 	}
@@ -130,6 +142,27 @@ func (c *Config) ApplyEnv() error {
 			return fmt.Errorf("invalid VLLM_PULSE_SCRAPE_TIMEOUT %q: %w", v, err)
 		}
 		c.Scrape.Timeout = d
+	}
+	if v := strings.TrimSpace(os.Getenv("VLLM_PULSE_SCRAPE_ADAPTIVE")); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return fmt.Errorf("invalid VLLM_PULSE_SCRAPE_ADAPTIVE %q: %w", v, err)
+		}
+		c.Scrape.Adaptive = b
+	}
+	if v := strings.TrimSpace(os.Getenv("VLLM_PULSE_SCRAPE_IDLE_INTERVAL")); v != "" {
+		d, err := ParseHumanDuration(v)
+		if err != nil {
+			return fmt.Errorf("invalid VLLM_PULSE_SCRAPE_IDLE_INTERVAL %q: %w", v, err)
+		}
+		c.Scrape.IdleInterval = d
+	}
+	if v := strings.TrimSpace(os.Getenv("VLLM_PULSE_SCRAPE_IDLE_AFTER")); v != "" {
+		d, err := ParseHumanDuration(v)
+		if err != nil {
+			return fmt.Errorf("invalid VLLM_PULSE_SCRAPE_IDLE_AFTER %q: %w", v, err)
+		}
+		c.Scrape.IdleAfter = d
 	}
 	if v, ok := os.LookupEnv("VLLM_PULSE_DATA_DIR"); ok {
 		c.Storage.Dir = strings.TrimSpace(v)
@@ -172,11 +205,27 @@ func (c *Config) NormalizeAndValidate() error {
 	if c.Server.Port < 1 || c.Server.Port > 65535 {
 		return fmt.Errorf("invalid server port %d: must be in 1..65535", c.Server.Port)
 	}
-	if c.Scrape.Interval < 200*time.Millisecond {
-		return fmt.Errorf("invalid scrape interval %s: must be >= 200ms", c.Scrape.Interval)
+	if c.Scrape.Interval < 200*time.Millisecond || c.Scrape.Interval > 60*time.Second {
+		return fmt.Errorf("invalid scrape interval %s: must be in [200ms, 60s]", c.Scrape.Interval)
 	}
 	if c.Scrape.Timeout < 100*time.Millisecond {
 		return fmt.Errorf("invalid scrape timeout %s: must be >= 100ms", c.Scrape.Timeout)
+	}
+	if c.Scrape.IdleInterval <= 0 {
+		c.Scrape.IdleInterval = 10 * time.Second
+	}
+	if c.Scrape.IdleInterval < c.Scrape.Interval {
+		c.Scrape.IdleInterval = c.Scrape.Interval
+	} else if c.Scrape.IdleInterval > 60*time.Second {
+		c.Scrape.IdleInterval = 60 * time.Second
+	}
+	if c.Scrape.IdleAfter <= 0 {
+		c.Scrape.IdleAfter = 30 * time.Second
+	}
+	if c.Scrape.IdleAfter < 5*time.Second {
+		c.Scrape.IdleAfter = 5 * time.Second
+	} else if c.Scrape.IdleAfter > 10*time.Minute {
+		c.Scrape.IdleAfter = 10 * time.Minute
 	}
 
 	if strings.TrimSpace(c.Storage.RetentionRaw) != "" {

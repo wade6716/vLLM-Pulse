@@ -561,4 +561,44 @@ http_response_size_bytes_sum{handler="/v1/chat/completions"} 54000.0
 	if cluster.Ext.Process.OpenFds != 296 {
 		t.Fatalf("expected cluster open FDs=296, got %v", cluster.Ext.Process.OpenFds)
 	}
+	if pt2.DeltaRequests != 4 || pt2.TotalRequests != 109 {
+		t.Fatalf("expected DeltaRequests=4 TotalRequests=109, got delta=%v total=%v", pt2.DeltaRequests, pt2.TotalRequests)
+	}
+	if cluster.Latest == nil || cluster.Latest.DeltaRequests != 8 || cluster.Latest.TotalRequests != 218 {
+		t.Fatalf("expected cluster DeltaRequests=8 TotalRequests=218, got %+v", cluster.Latest)
+	}
+}
+
+func TestVariableIntervalSlidingWindowMath(t *testing.T) {
+	eng := NewNodeEngine(config.NodeConfig{ID: "n1", Name: "n1", URL: "http://n1/metrics"}, 6, false)
+
+	// t=0: baseline
+	eng.Ingest(1700000000000, parseSampleText(t, `
+vllm:generation_tokens_total{engine="0"} 1000
+vllm:request_success_total{engine="0",finished_reason="stop"} 10
+`), 5)
+
+	// t=+10s (idle interval): 0 tokens
+	ptIdle, _ := eng.Ingest(1700000010000, parseSampleText(t, `
+vllm:generation_tokens_total{engine="0"} 1000
+vllm:request_success_total{engine="0",finished_reason="stop"} 10
+`), 5)
+	if eng.LastTickActive() {
+		t.Fatalf("expected LastTickActive=false when idle")
+	}
+	if ptIdle.GenTokPerSec != 0 {
+		t.Fatalf("expected GenTokPerSec=0 when idle, got %v", ptIdle.GenTokPerSec)
+	}
+
+	// t=+11s (instant wake-up at 1s): +110 tokens over (10s + 1s = 11s) -> 10 tok/s
+	ptWake, _ := eng.Ingest(1700000011000, parseSampleText(t, `
+vllm:generation_tokens_total{engine="0"} 1110
+vllm:request_success_total{engine="0",finished_reason="stop"} 11
+`), 5)
+	if !eng.LastTickActive() {
+		t.Fatalf("expected LastTickActive=true when tokens and requests arrive")
+	}
+	if math.Abs(ptWake.GenTokPerSec-10.0) > 0.2 {
+		t.Fatalf("expected variable-interval GenTokPerSec ~10.0 tok/s (110 / 11s), got %v", ptWake.GenTokPerSec)
+	}
 }

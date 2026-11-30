@@ -129,6 +129,9 @@ func TestParseHumanDurationAndApplyEnv(t *testing.T) {
 	}
 
 	t.Setenv("VLLM_PULSE_SCRAPE_INTERVAL", "5s")
+	t.Setenv("VLLM_PULSE_SCRAPE_ADAPTIVE", "false")
+	t.Setenv("VLLM_PULSE_SCRAPE_IDLE_INTERVAL", "15s")
+	t.Setenv("VLLM_PULSE_SCRAPE_IDLE_AFTER", "45s")
 	t.Setenv("VLLM_PULSE_DATA_DIR", "/data/custom")
 	t.Setenv("VLLM_PULSE_RETENTION", "5d")
 	t.Setenv("VLLM_PULSE_MAX_DISK_MB", "1024")
@@ -141,7 +144,10 @@ func TestParseHumanDurationAndApplyEnv(t *testing.T) {
 	if err := cfg.NormalizeAndValidate(); err != nil {
 		t.Fatalf("NormalizeAndValidate failed: %v", err)
 	}
-	if cfg.Scrape.Interval != 5*time.Second || cfg.Storage.Dir != "/data/custom" || cfg.Storage.Retention != 5*24*time.Hour || cfg.Storage.MaxDiskMB != 1024 {
+	if cfg.Scrape.Interval != 5*time.Second || cfg.Scrape.Adaptive || cfg.Scrape.IdleInterval != 15*time.Second || cfg.Scrape.IdleAfter != 45*time.Second {
+		t.Fatalf("unexpected scrape env config: %+v", cfg.Scrape)
+	}
+	if cfg.Storage.Dir != "/data/custom" || cfg.Storage.Retention != 5*24*time.Hour || cfg.Storage.MaxDiskMB != 1024 {
 		t.Fatalf("unexpected env-applied config: %+v", cfg)
 	}
 }

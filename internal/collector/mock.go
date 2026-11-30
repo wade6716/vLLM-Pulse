@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/wade6716/vllm-pulse/internal/config"
@@ -96,14 +97,26 @@ func MockNodes() []config.NodeConfig {
 // MockRunner emits realistic Prometheus exposition metrics for 3 simulated vLLM nodes
 // and feeds them through the exact same promparse -> MetricEngine -> RingBuffer pipeline.
 type MockRunner struct {
+	mu        sync.Mutex
 	registry  *metrics.Registry
-	interval  time.Duration
+	settings  metrics.ScrapeSettings
 	onPreempt PreemptionSink
 	states    []*mockNodeState
+	wakeCh    chan struct{}
 }
 
-// NewMockRunner creates a MockRunner and pre-warms 120 seconds of realistic history.
+// NewMockRunner creates a MockRunner with fixed-interval scraping and pre-warms 120 seconds of history.
 func NewMockRunner(registry *metrics.Registry, interval time.Duration, onPreempt PreemptionSink) *MockRunner {
+	return NewMockRunnerWithSettings(registry, metrics.ScrapeSettings{
+		IntervalMs:     interval.Milliseconds(),
+		Adaptive:       false,
+		IdleIntervalMs: 10000,
+		IdleAfterSec:   30,
+	}, onPreempt)
+}
+
+// NewMockRunnerWithSettings creates a MockRunner supporting active and adaptive idle polling.
+func NewMockRunnerWithSettings(registry *metrics.Registry, settings metrics.ScrapeSettings, onPreempt PreemptionSink) *MockRunner {
 	nowSec := float64(time.Now().Unix())
 	states := []*mockNodeState{
 		{
@@ -224,57 +237,112 @@ func NewMockRunner(registry *metrics.Registry, interval time.Duration, onPreempt
 
 	mr := &MockRunner{
 		registry:  registry,
-		interval:  interval,
+		settings:  NormalizeScrapeSettings(settings),
 		onPreempt: onPreempt,
 		states:    states,
+		wakeCh:    make(chan struct{}, 1),
 	}
 	mr.warmup(120)
 	return mr
+}
+
+// Settings returns the current normalized mock scrape settings.
+func (m *MockRunner) Settings() metrics.ScrapeSettings {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.settings
+}
+
+// UpdateSettings updates mock polling settings at runtime and wakes the runner immediately.
+func (m *MockRunner) UpdateSettings(s metrics.ScrapeSettings) {
+	norm := NormalizeScrapeSettings(s)
+	m.mu.Lock()
+	m.settings = norm
+	m.mu.Unlock()
+	select {
+	case m.wakeCh <- struct{}{}:
+	default:
+	}
 }
 
 func (m *MockRunner) warmup(seconds int) {
 	now := time.Now().Truncate(time.Second)
 	for i := seconds; i >= 1; i-- {
 		ts := now.Add(-time.Duration(i) * time.Second)
-		m.stepAt(ts, false)
+		for idx := range m.states {
+			m.stepNodeAt(idx, ts, false)
+		}
 	}
 }
 
-// Start runs the mock 1s ticker until ctx is cancelled.
+// Start runs the adaptive per-node mock loop until ctx is cancelled.
 func (m *MockRunner) Start(ctx context.Context) {
-	ticker := time.NewTicker(m.interval)
+	n := len(m.states)
+	nextDue := make([]time.Time, n)
+	idleSince := make([]time.Time, n)
+	now := time.Now()
+	for i := 0; i < n; i++ {
+		nextDue[i] = now
+	}
+
+	ticker := time.NewTicker(200 * time.Millisecond)
 	defer ticker.Stop()
 
 	for {
 		select {
 		case <-ctx.Done():
 			return
+		case <-m.wakeCh:
+			st := m.Settings()
+			now := time.Now()
+			for idx, s := range m.states {
+				eng, ok := m.registry.Get(s.cfg.ID)
+				if !ok {
+					continue
+				}
+				active := eng.LastTickActive()
+				mode, wait := computeNextScrapeWait(st, active, &idleSince[idx], now)
+				eng.SetScrapeState(mode, wait.Milliseconds())
+				nextDue[idx] = now
+			}
 		case now := <-ticker.C:
-			m.stepAt(now, true)
+			st := m.Settings()
+			for idx, s := range m.states {
+				if now.Before(nextDue[idx]) {
+					continue
+				}
+				m.stepNodeAt(idx, now, true)
+				eng, ok := m.registry.Get(s.cfg.ID)
+				active := ok && eng.LastTickActive()
+				mode, wait := computeNextScrapeWait(st, active, &idleSince[idx], now)
+				if ok {
+					eng.SetScrapeState(mode, wait.Milliseconds())
+				}
+				nextDue[idx] = now.Add(wait)
+			}
 		}
 	}
 }
 
-func (m *MockRunner) stepAt(ts time.Time, emitEvents bool) {
+func (m *MockRunner) stepNodeAt(idx int, ts time.Time, emitEvents bool) {
 	sec := ts.Unix()
 	tsMs := ts.UnixMilli()
+	st := m.states[idx]
 
-	for idx, st := range m.states {
-		promText := m.advanceAndFormat(idx, st, sec)
-		samples, err := promparse.Parse(strings.NewReader(promText))
-		if err != nil {
-			continue
-		}
-		eng, ok := m.registry.Get(st.cfg.ID)
-		if !ok {
-			continue
-		}
-		// Realistic sub-15ms mock scrape time.
-		scrapeMs := int64(5 + (sec+int64(idx*3))%7)
-		_, preemptEv := eng.Ingest(tsMs, samples, scrapeMs)
-		if emitEvents && preemptEv != nil && m.onPreempt != nil {
-			m.onPreempt(*preemptEv)
-		}
+	promText := m.advanceAndFormat(idx, st, sec)
+	samples, err := promparse.Parse(strings.NewReader(promText))
+	if err != nil {
+		return
+	}
+	eng, ok := m.registry.Get(st.cfg.ID)
+	if !ok {
+		return
+	}
+	// Realistic sub-15ms mock scrape time.
+	scrapeMs := int64(5 + (sec+int64(idx*3))%7)
+	_, preemptEv := eng.Ingest(tsMs, samples, scrapeMs)
+	if emitEvents && preemptEv != nil && m.onPreempt != nil {
+		m.onPreempt(*preemptEv)
 	}
 }
 

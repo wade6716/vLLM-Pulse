@@ -115,6 +115,12 @@ export function KvPreemptionPanel({ summary, nowMs }: KvPreemptionPanelProps) {
   const cc = summary?.ext?.cacheConfig;
   const kvTokensNum = cc?.kvCacheSizeTokens ? Number(cc.kvCacheSizeTokens) : NaN;
   const gpuUtilNum = cc?.gpuMemoryUtilization ? Number(cc.gpuMemoryUtilization) : NaN;
+  const maxConcNum = cc?.kvCacheMaxConcurrency ? Number(cc.kvCacheMaxConcurrency) : NaN;
+  const maxConcDisplay = !Number.isNaN(maxConcNum)
+    ? `${maxConcNum.toFixed(2)}x`
+    : cc?.kvCacheMaxConcurrency
+      ? `${cc.kvCacheMaxConcurrency}x`
+      : '--';
 
   return (
     <div className={`apple-card flex flex-col justify-between p-4 transition-all duration-300 min-h-0 ${cardTone}`}>
@@ -172,14 +178,14 @@ export function KvPreemptionPanel({ summary, nowMs }: KvPreemptionPanelProps) {
             {cc.kvCacheMaxConcurrency && (
               <>
                 <span className="text-white/20">·</span>
-                <span>最大并发 {cc.kvCacheMaxConcurrency}x</span>
+                <span>最大并发 {maxConcDisplay}</span>
               </>
             )}
           </div>
           <InfoTip
             title="KV Cache 静态配置 (vllm:cache_config_info)"
             formula={`dtype=${cc.cacheDtype || 'auto'} · hash=${cc.prefixCachingHashAlgo || '--'}`}
-            description={`KV 总容量 ${cc.kvCacheSizeTokens || '--'} tokens，共 ${cc.numGpuBlocks || '--'} 个 GPU Block（每块 ${cc.blockSize || '--'}）。Prefix Caching=${cc.enablePrefixCaching || '--'}，Offload=${cc.kvOffloadingBackend || '无'}，最大理论满序列并发=${cc.kvCacheMaxConcurrency || '--'}x。`}
+            description={`KV 总容量 ${cc.kvCacheSizeTokens || '--'} tokens，共 ${cc.numGpuBlocks || '--'} 个 GPU Block（每块 ${cc.blockSize || '--'}）。Prefix Caching=${cc.enablePrefixCaching || '--'}，Offload=${cc.kvOffloadingBackend || '无'}，最大理论满序列并发=${maxConcDisplay}。`}
           />
         </div>
       )}

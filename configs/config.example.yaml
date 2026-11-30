@@ -4,9 +4,13 @@ server:
   port: 8080
 
 scrape:
-  # 监测采集频率（最低 200ms，如 1s / 2s / 5s）
+  # 活跃监测采集频率（范围 200ms ~ 60s，默认 1s）
   interval: 1s
   timeout: 2s
+  # 无有效请求时自动降频（默认开启：连续空闲 30s 后降至 10s，有请求立即恢复）
+  adaptive: true
+  idle_interval: 10s
+  idle_after: 30s
 
 storage:
   # 本地持久化目录（留空则纯内存运行；Docker 镜像默认通过 VLLM_PULSE_DATA_DIR=/data 启用）

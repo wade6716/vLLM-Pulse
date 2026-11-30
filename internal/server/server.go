@@ -16,10 +16,17 @@ import (
 	"github.com/wade6716/vllm-pulse/internal/version"
 )
 
+// ScrapeController exposes runtime polling configuration reads and live updates.
+type ScrapeController interface {
+	Settings() metrics.ScrapeSettings
+	UpdateSettings(metrics.ScrapeSettings)
+}
+
 // Server exposes the REST API, SSE stream, and embedded frontend SPA.
 type Server struct {
 	registry      *metrics.Registry
 	collector     *collector.Collector
+	scrapeCtrl    ScrapeController
 	sseHub        *hub.SSEHub
 	mockMode      bool
 	runtimeInfoFn func() metrics.RuntimeInfo
@@ -31,6 +38,7 @@ type Server struct {
 func New(
 	registry *metrics.Registry,
 	col *collector.Collector,
+	scrapeCtrl ScrapeController,
 	sseHub *hub.SSEHub,
 	mockMode bool,
 	runtimeInfoFn func() metrics.RuntimeInfo,
@@ -39,6 +47,7 @@ func New(
 	s := &Server{
 		registry:      registry,
 		collector:     col,
+		scrapeCtrl:    scrapeCtrl,
 		sseHub:        sseHub,
 		mockMode:      mockMode,
 		runtimeInfoFn: runtimeInfoFn,
@@ -60,6 +69,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/nodes", s.handleAddNode)
 	s.mux.HandleFunc("DELETE /api/nodes/{id}", s.handleDeleteNode)
 	s.mux.HandleFunc("GET /api/snapshot", s.handleSnapshot)
+	s.mux.HandleFunc("GET /api/settings/scrape", s.handleGetScrapeSettings)
+	s.mux.HandleFunc("PUT /api/settings/scrape", s.handleUpdateScrapeSettings)
 	s.mux.Handle("GET /api/stream", s.sseHub)
 	s.mux.Handle("/", s.handleSPA())
 }
@@ -209,6 +220,59 @@ func (s *Server) handleSnapshot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, snap)
+}
+
+func (s *Server) handleGetScrapeSettings(w http.ResponseWriter, _ *http.Request) {
+	if s.scrapeCtrl == nil {
+		writeJSON(w, http.StatusOK, map[string]any{
+			"scrape":  s.getRuntimeInfo().Scrape,
+			"runtime": s.getRuntimeInfo(),
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"scrape":  s.scrapeCtrl.Settings(),
+		"runtime": s.getRuntimeInfo(),
+	})
+}
+
+func (s *Server) handleUpdateScrapeSettings(w http.ResponseWriter, r *http.Request) {
+	if s.scrapeCtrl == nil {
+		writeError(w, http.StatusServiceUnavailable, "scrape controller unavailable")
+		return
+	}
+	var req metrics.ScrapeSettings
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16*1024)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON payload")
+		return
+	}
+	if req.IntervalMs < 200 || req.IntervalMs > 60000 {
+		writeError(w, http.StatusBadRequest, "intervalMs must be between 200 and 60000")
+		return
+	}
+	if req.IdleIntervalMs <= 0 {
+		req.IdleIntervalMs = 10000
+	}
+	if req.IdleIntervalMs < req.IntervalMs || req.IdleIntervalMs > 60000 {
+		writeError(w, http.StatusBadRequest, "idleIntervalMs must be between intervalMs and 60000")
+		return
+	}
+	if req.IdleAfterSec <= 0 {
+		req.IdleAfterSec = 30
+	}
+	if req.IdleAfterSec < 5 || req.IdleAfterSec > 600 {
+		writeError(w, http.StatusBadRequest, "idleAfterSec must be between 5 and 600")
+		return
+	}
+
+	s.scrapeCtrl.UpdateSettings(req)
+	if s.onStateChange != nil {
+		s.onStateChange()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"scrape":  s.scrapeCtrl.Settings(),
+		"runtime": s.getRuntimeInfo(),
+	})
 }
 
 func (s *Server) handleSPA() http.Handler {

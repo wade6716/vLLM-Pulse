@@ -63,13 +63,14 @@ export function LatencyChart({ summary, points }: LatencyChartProps) {
 
       return {
         animation: false,
-        grid: { left: 48, right: 16, top: 22, bottom: 22 },
+        grid: { left: 48, right: 18, top: 26, bottom: 20 },
         tooltip: baseTooltip,
         xAxis: baseAxis,
         yAxis: {
           type: 'value',
           name: `${qTag} 耗时`,
-          nameTextStyle: { color: 'rgba(235, 235, 245, 0.45)', fontSize: 10, align: 'right' },
+          nameGap: 8,
+          nameTextStyle: { color: 'rgba(235, 235, 245, 0.45)', fontSize: 10, align: 'left' },
           axisLine: { show: false },
           axisTick: { show: false },
           axisLabel: {
@@ -118,13 +119,14 @@ export function LatencyChart({ summary, points }: LatencyChartProps) {
       const inf50 = points.map((p) => [p.ts, p.inferenceP50Ms ?? null]);
       return {
         animation: false,
-        grid: { left: 48, right: 16, top: 22, bottom: 22 },
+        grid: { left: 48, right: 18, top: 26, bottom: 20 },
         tooltip: baseTooltip,
         xAxis: baseAxis,
         yAxis: {
           type: 'value',
           name: 'E2E',
-          nameTextStyle: { color: 'rgba(100, 210, 255, 0.65)', fontSize: 10, align: 'right' },
+          nameGap: 8,
+          nameTextStyle: { color: 'rgba(100, 210, 255, 0.72)', fontSize: 10, align: 'left' },
           axisLine: { show: false },
           axisTick: { show: false },
           axisLabel: {
@@ -252,10 +254,10 @@ export function LatencyChart({ summary, points }: LatencyChartProps) {
     return {
       animation: false,
       grid: {
-        left: visible.ttft ? 46 : 16,
-        right: showRightAxis ? 44 : 16,
-        top: 22,
-        bottom: 22,
+        left: visible.ttft ? 48 : 18,
+        right: showRightAxis ? 48 : 18,
+        top: 26,
+        bottom: 20,
       },
       tooltip: baseTooltip,
       xAxis: baseAxis,
@@ -264,7 +266,8 @@ export function LatencyChart({ summary, points }: LatencyChartProps) {
           type: 'value',
           show: visible.ttft,
           name: 'TTFT',
-          nameTextStyle: { color: 'rgba(100, 210, 255, 0.65)', fontSize: 10, align: 'right' },
+          nameGap: 8,
+          nameTextStyle: { color: 'rgba(100, 210, 255, 0.72)', fontSize: 10, align: 'left' },
           axisLine: { show: false },
           axisTick: { show: false },
           axisLabel: { color: 'rgba(235, 235, 245, 0.45)', fontSize: 10 },
@@ -274,8 +277,9 @@ export function LatencyChart({ summary, points }: LatencyChartProps) {
         {
           type: 'value',
           show: showRightAxis,
-          name: 'ITL / TPOT',
-          nameTextStyle: { color: 'rgba(48, 209, 88, 0.65)', fontSize: 10, align: 'left' },
+          name: 'ITL/TPOT',
+          nameGap: 8,
+          nameTextStyle: { color: 'rgba(48, 209, 88, 0.72)', fontSize: 10, align: 'right' },
           axisLine: { show: false },
           axisTick: { show: false },
           axisLabel: { color: 'rgba(235, 235, 245, 0.45)', fontSize: 10 },
@@ -292,7 +296,8 @@ export function LatencyChart({ summary, points }: LatencyChartProps) {
 
   return (
     <div className="apple-card flex flex-col p-4 min-h-0">
-      <div className="flex items-center justify-between gap-2 mb-1 shrink-0">
+      {/* 第 1 行：标题 + 视角切换 */}
+      <div className="flex items-center justify-between gap-2 mb-1.5 shrink-0">
         <div className="flex items-center gap-1.5 min-w-0">
           <span className="text-[13px] font-semibold text-[#F5F5F7] tracking-tight shrink-0">
             实时延迟分位数
@@ -302,30 +307,35 @@ export function LatencyChart({ summary, points }: LatencyChartProps) {
             formula="TTFT / ITL / TPOT / Queue / Prefill / Decode / E2E"
             description="支持三视角切换：「首字/字间」可同时对比 step 间延迟 ITL 与用户真实感知的每 Token 耗时 TPOT（开启投机解码时差异显著）；「阶段拆解」定位排队/预填充/解码瓶颈；「端到端」展示完整 E2E 延迟与推理耗时。"
           />
-          <div className="apple-segmented flex items-center ml-1 select-none shrink-0" role="tablist" aria-label="延迟视角">
-            {[
-              { id: 'ttft_itl' as const, label: '首字/字间' },
-              { id: 'stages' as const, label: '阶段拆解' },
-              { id: 'e2e' as const, label: '端到端' },
-            ].map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={mode === tab.id}
-                onClick={() => setMode(tab.id)}
-                className={`px-1.5 py-0.5 rounded-[7px] text-[10px] font-medium transition-all cursor-pointer ${
-                  mode === tab.id ? 'apple-segmented-active text-[#F5F5F7]' : 'text-white/45 hover:text-white/80'
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
+          <span className="text-[11px] text-white/35 shrink-0">近 30s</span>
         </div>
 
+        <div className="apple-segmented flex items-center select-none shrink-0" role="tablist" aria-label="延迟视角">
+          {[
+            { id: 'ttft_itl' as const, label: '首字/字间' },
+            { id: 'stages' as const, label: '阶段拆解' },
+            { id: 'e2e' as const, label: '端到端' },
+          ].map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={mode === tab.id}
+              onClick={() => setMode(tab.id)}
+              className={`px-2 py-0.5 rounded-[7px] text-[10px] font-medium transition-all cursor-pointer ${
+                mode === tab.id ? 'apple-segmented-active text-[#F5F5F7]' : 'text-white/45 hover:text-white/80'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* 第 2 行：紧凑型指标开关/数值胶囊栏（自动换行防裁切） */}
+      <div className="flex flex-wrap items-center gap-1.5 mb-1 shrink-0 text-[11px] tabular-nums">
         {mode === 'ttft_itl' && (
-          <div className="flex items-center gap-1 text-[11px] tabular-nums shrink-0">
+          <>
             <button
               type="button"
               aria-pressed={visible.ttft}
@@ -339,7 +349,7 @@ export function LatencyChart({ summary, points }: LatencyChartProps) {
               <span className="w-1.5 h-1.5 rounded-full bg-[#64D2FF]" />
               <span className="text-white/55">TTFT</span>
               <span className="font-medium">
-                {formatMs(latest?.ttftP50Ms)}/{formatMs(latest?.ttftP95Ms)}
+                {formatMs(latest?.ttftP50Ms)} / {formatMs(latest?.ttftP95Ms)}
               </span>
             </button>
 
@@ -356,7 +366,7 @@ export function LatencyChart({ summary, points }: LatencyChartProps) {
               <span className="w-1.5 h-1.5 rounded-full bg-[#30D158]" />
               <span className="text-white/55">ITL</span>
               <span className="font-medium">
-                {formatMs(latest?.itlP50Ms)}/{formatMs(latest?.itlP95Ms)}
+                {formatMs(latest?.itlP50Ms)} / {formatMs(latest?.itlP95Ms)}
               </span>
             </button>
 
@@ -373,29 +383,31 @@ export function LatencyChart({ summary, points }: LatencyChartProps) {
               >
                 <span className="w-1.5 h-1.5 rounded-full bg-[#BF5AF2]" />
                 <span className="text-white/55">TPOT</span>
-                <span className="font-medium">{formatMs(latest?.tpotP50Ms)}</span>
+                <span className="font-medium">
+                  {formatMs(latest?.tpotP50Ms)} / {formatMs(latest?.tpotP95Ms)}
+                </span>
               </button>
             )}
-          </div>
+          </>
         )}
 
         {mode === 'stages' && (
-          <div className="flex items-center gap-1.5 text-[11px] tabular-nums shrink-0">
+          <div className="flex items-center gap-2 text-white/75">
             <span className="text-[#FF9F0A]">
-              Q {formatMs(stageQuantile === 'p95' ? latest?.queueP95Ms : latest?.queueP50Ms)}
+              排队 Q {formatMs(stageQuantile === 'p95' ? latest?.queueP95Ms : latest?.queueP50Ms)}
             </span>
             <span className="text-white/20">·</span>
             <span className="text-[#0A84FF]">
-              P {formatMs(stageQuantile === 'p95' ? latest?.prefillP95Ms : latest?.prefillP50Ms)}
+              预填充 P {formatMs(stageQuantile === 'p95' ? latest?.prefillP95Ms : latest?.prefillP50Ms)}
             </span>
             <span className="text-white/20">·</span>
             <span className="text-[#30D158]">
-              D {formatMs(stageQuantile === 'p95' ? latest?.decodeP95Ms : latest?.decodeP50Ms)}
+              解码 D {formatMs(stageQuantile === 'p95' ? latest?.decodeP95Ms : latest?.decodeP50Ms)}
             </span>
             <button
               type="button"
               onClick={() => setStageQuantile((q) => (q === 'p50' ? 'p95' : 'p50'))}
-              className="px-1.5 py-0.5 rounded-full bg-white/[0.07] hover:bg-white/[0.12] border border-white/[0.1] text-[10px] font-semibold text-white/85 cursor-pointer select-none"
+              className="px-2 py-0.5 rounded-full bg-white/[0.07] hover:bg-white/[0.12] border border-white/[0.1] text-[10px] font-semibold text-white/85 cursor-pointer select-none"
             >
               {stageQuantile.toUpperCase()}
             </button>
@@ -403,9 +415,9 @@ export function LatencyChart({ summary, points }: LatencyChartProps) {
         )}
 
         {mode === 'e2e' && (
-          <div className="flex items-center gap-1.5 text-[11px] tabular-nums shrink-0 text-white/75">
+          <div className="flex items-center gap-2 text-white/75">
             <span>
-              P50 <strong className="text-[#64D2FF]">{formatMs(latest?.e2eP50Ms)}</strong>
+              E2E P50 <strong className="text-[#64D2FF]">{formatMs(latest?.e2eP50Ms)}</strong>
             </span>
             <span className="text-white/20">·</span>
             <span>
@@ -414,13 +426,13 @@ export function LatencyChart({ summary, points }: LatencyChartProps) {
             {e2eAvg !== undefined && e2eAvg !== null && (
               <>
                 <span className="text-white/20">·</span>
-                <span className="text-white/55">均 {formatMs(e2eAvg)}</span>
+                <span className="text-white/55">均值 {formatMs(e2eAvg)}</span>
               </>
             )}
             {httpP95 !== undefined && httpP95 !== null && (
               <>
                 <span className="text-white/20">·</span>
-                <span className="text-white/45">HTTP95 {formatMs(httpP95)}</span>
+                <span className="text-white/45">HTTP P95 {formatMs(httpP95)}</span>
               </>
             )}
           </div>

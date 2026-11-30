@@ -41,6 +41,9 @@ func main() {
 		port            int
 		interval        time.Duration
 		timeout         time.Duration
+		adaptiveScrape  bool
+		idleInterval    time.Duration
+		idleAfter       time.Duration
 		retentionHours  int
 		dataDir         string
 		retentionRaw    string
@@ -56,8 +59,11 @@ func main() {
 	flag.Var(&targets, "target", "Remote vLLM /metrics URL (repeatable)")
 	flag.StringVar(&host, "host", "", "HTTP listen host (default 0.0.0.0)")
 	flag.IntVar(&port, "port", 0, "HTTP listen port (default 8080)")
-	flag.DurationVar(&interval, "interval", 0, "Scrape interval (default 1s)")
+	flag.DurationVar(&interval, "interval", 0, "Active scrape interval (default 1s, range 200ms~60s)")
 	flag.DurationVar(&timeout, "timeout", 0, "Per-target scrape timeout (default 2s)")
+	flag.BoolVar(&adaptiveScrape, "adaptive-scrape", true, "Automatically slow down polling when idle and speed up on requests")
+	flag.DurationVar(&idleInterval, "idle-interval", 0, "Scrape interval when node has no active requests (default 10s)")
+	flag.DurationVar(&idleAfter, "idle-after", 0, "Continuous idle duration before slowing down scrape interval (default 30s)")
 	flag.IntVar(&retentionHours, "retention-hours", 0, "Legacy retention hours (use --retention instead)")
 	flag.StringVar(&dataDir, "data-dir", "", "Directory for persistent history storage (empty = memory-only)")
 	flag.StringVar(&retentionRaw, "retention", "", "Max history retention (e.g. 1d, 7d, 24h; default 1d, max 7d)")
@@ -106,6 +112,15 @@ func main() {
 	}
 	if timeout > 0 {
 		cfg.Scrape.Timeout = timeout
+	}
+	if explicitFlags["adaptive-scrape"] {
+		cfg.Scrape.Adaptive = adaptiveScrape
+	}
+	if idleInterval > 0 {
+		cfg.Scrape.IdleInterval = idleInterval
+	}
+	if idleAfter > 0 {
+		cfg.Scrape.IdleAfter = idleAfter
 	}
 	if retentionHours > 0 {
 		cfg.RetentionHours = retentionHours
@@ -156,6 +171,13 @@ func main() {
 
 	registry := metrics.NewRegistryWithConfig(nodes, cfg.Storage.Retention, cfg.Scrape.Interval, persistence)
 
+	scrapeSettings := metrics.ScrapeSettings{
+		IntervalMs:     cfg.Scrape.Interval.Milliseconds(),
+		Adaptive:       cfg.Scrape.Adaptive,
+		IdleIntervalMs: cfg.Scrape.IdleInterval.Milliseconds(),
+		IdleAfterSec:   int64(cfg.Scrape.IdleAfter.Seconds()),
+	}
+
 	if store != nil {
 		nowMs := time.Now().UnixMilli()
 		highCutoffMs := nowMs - int64((15*time.Minute)/time.Millisecond)
@@ -166,6 +188,10 @@ func main() {
 		if st, ok, err := store.LoadState(); err == nil && ok {
 			saved = st
 			hasSaved = true
+			hasExplicitScrapeFlag := explicitFlags["interval"] || explicitFlags["adaptive-scrape"] || explicitFlags["idle-interval"] || explicitFlags["idle-after"]
+			if st.ScrapeSettings != nil && !hasExplicitScrapeFlag {
+				scrapeSettings = collector.NormalizeScrapeSettings(*st.ScrapeSettings)
+			}
 			if !cfg.Mock {
 				for _, dyn := range st.DynamicNodes {
 					if _, exists := registry.Get(dyn.ID); !exists {
@@ -199,12 +225,19 @@ func main() {
 			cfg.Storage.Dir, cfg.Storage.Retention, cfg.Storage.CleanupInterval, cfg.Storage.MaxDiskMB)
 	}
 
-	sseHub := hub.NewSSEHub(registry, cfg.Scrape.Interval)
+	sseInterval := cfg.Scrape.Interval
+	if sseInterval > time.Second {
+		sseInterval = time.Second
+	}
+	sseHub := hub.NewSSEHub(registry, sseInterval)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
 	go sseHub.Start(ctx)
+
+	var col *collector.Collector
+	var scrapeCtrl server.ScrapeController
 
 	flushState := func() {
 		if store == nil {
@@ -212,10 +245,16 @@ func main() {
 		}
 		nowMs := time.Now().UnixMilli()
 		nodeStates, dynNodes := registry.ExportStates(nowMs - int64((15*time.Minute)/time.Millisecond))
+		var curScrape *metrics.ScrapeSettings
+		if scrapeCtrl != nil {
+			s := scrapeCtrl.Settings()
+			curScrape = &s
+		}
 		if err := store.SaveState(storage.PersistedState{
-			SavedAtMs:    nowMs,
-			Nodes:        nodeStates,
-			DynamicNodes: dynNodes,
+			SavedAtMs:      nowMs,
+			Nodes:          nodeStates,
+			DynamicNodes:   dynNodes,
+			ScrapeSettings: curScrape,
 		}); err != nil {
 			log.Printf("storage flush error: %v", err)
 		}
@@ -225,15 +264,18 @@ func main() {
 		go store.StartBackgroundCleanup(ctx, flushState)
 	}
 
-	var col *collector.Collector
 	if cfg.Mock {
-		mockRunner := collector.NewMockRunner(registry, cfg.Scrape.Interval, sseHub.RecordPreemption)
+		mockRunner := collector.NewMockRunnerWithSettings(registry, scrapeSettings, sseHub.RecordPreemption)
+		scrapeCtrl = mockRunner
 		go mockRunner.Start(ctx)
-		log.Printf("vLLM-Pulse running in MOCK mode (%d simulated nodes)", len(nodes))
+		log.Printf("vLLM-Pulse running in MOCK mode (%d simulated nodes, adaptive=%v, active=%dms, idle=%dms)",
+			len(nodes), scrapeSettings.Adaptive, scrapeSettings.IntervalMs, scrapeSettings.IdleIntervalMs)
 	} else {
-		col = collector.New(registry, cfg.Scrape.Interval, cfg.Scrape.Timeout, sseHub.RecordPreemption)
+		col = collector.NewWithSettings(registry, scrapeSettings, cfg.Scrape.Timeout, sseHub.RecordPreemption)
+		scrapeCtrl = col
 		col.Start(ctx, nodes)
-		log.Printf("vLLM-Pulse polling %d vLLM target(s) every %s (timeout %s)", len(nodes), cfg.Scrape.Interval, cfg.Scrape.Timeout)
+		log.Printf("vLLM-Pulse polling %d vLLM target(s) (active=%dms, adaptive=%v, idle=%dms after %ds, timeout=%s)",
+			len(nodes), scrapeSettings.IntervalMs, scrapeSettings.Adaptive, scrapeSettings.IdleIntervalMs, scrapeSettings.IdleAfterSec, cfg.Scrape.Timeout)
 	}
 
 	runtimeInfoFn := func() metrics.RuntimeInfo {
@@ -248,14 +290,19 @@ func main() {
 				MaxDiskMB:          cfg.Storage.MaxDiskMB,
 			}
 		}
+		curScrape := scrapeSettings
+		if scrapeCtrl != nil {
+			curScrape = scrapeCtrl.Settings()
+		}
 		return metrics.RuntimeInfo{
-			ScrapeIntervalMs: cfg.Scrape.Interval.Milliseconds(),
+			ScrapeIntervalMs: curScrape.IntervalMs,
+			Scrape:           curScrape,
 			RetentionSec:     int64(cfg.Storage.Retention.Seconds()),
 			Storage:          st,
 		}
 	}
 
-	srv := server.New(registry, col, sseHub, cfg.Mock, runtimeInfoFn, flushState)
+	srv := server.New(registry, col, scrapeCtrl, sseHub, cfg.Mock, runtimeInfoFn, flushState)
 	addr := fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port)
 	httpServer := &http.Server{
 		Addr:              addr,

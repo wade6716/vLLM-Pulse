@@ -98,7 +98,11 @@ export function KpiRow({ summary, points }: KpiRowProps) {
   const liveQps = ext?.requests?.qps ?? latest?.reqPerSec;
   const avgPromptTok = ext?.workload?.avgPromptTokens ?? ext?.workload?.cumAvgPromptTokens;
   const cachedPromptTotal = ext?.cacheBreakdown?.promptCachedTotal;
-  const winLenTrunc = ext?.requests?.windowLength ?? 0;
+  const totalCompleted = ext?.requests?.total ?? latest?.totalRequests;
+  const windowCompleted = useMemo(
+    () => points.reduce((acc, p) => acc + (p.deltaRequests ?? 0), 0),
+    [points],
+  );
 
   return (
     <section className="h-[18.5%] min-h-0 grid grid-cols-4 gap-3">
@@ -181,9 +185,9 @@ export function KpiRow({ summary, points }: KpiRowProps) {
               />
               <span>并发与排队</span>
               <InfoTip
-                title="并发请求与排队原因"
-                formula="vllm:num_requests_running / waiting(_by_reason)"
-                description="当前正在 GPU 推理的请求数与等待调度请求数。「容量不足」代表 KV Cache 空间受限导致阻塞（> 0 即高亮预警）；「延后」代表策略性暂缓调度；同时展示排队 P50 耗时。"
+                title="并发请求、排队与已完成请求数"
+                formula="vllm:num_requests_{running,waiting} · vllm:request_success_total"
+                description="左侧为当前正在 GPU 推理的请求数与等待调度请求数（「容量不足」代表 KV Cache 受限阻塞）。右上绿色胶囊展示 vLLM 启动以来的累计已完成请求数（及当前时间窗内新增完成数）。"
               />
             </div>
             <div className="mt-1.5 flex items-baseline gap-1.5">
@@ -207,6 +211,10 @@ export function KpiRow({ summary, points }: KpiRowProps) {
           </div>
 
           <div className="flex flex-col items-end gap-1 text-[11px] tabular-nums shrink-0">
+            <span className="px-2 py-0.5 rounded-full font-medium bg-[#30D158]/15 text-[#30D158]">
+              已完成 {totalCompleted !== undefined ? formatCompact(totalCompleted) : '--'}
+              {windowCompleted > 0 ? ` (+${formatCompact(windowCompleted)})` : ''}
+            </span>
             <span
               className={`px-2 py-0.5 rounded-full font-medium ${
                 capWaiting >= 5
@@ -217,13 +225,11 @@ export function KpiRow({ summary, points }: KpiRowProps) {
               }`}
             >
               容量不足 {Math.round(capWaiting)}
-            </span>
-            <span className="px-2 py-0.5 text-white/40">
-              {winLenTrunc > 0
-                ? `截断 +${Math.round(winLenTrunc)}`
-                : latest?.queueP50Ms !== undefined && latest?.queueP50Ms !== null
-                  ? `排队P50 ${formatMs(latest.queueP50Ms)}`
-                  : `延后 ${Math.round(defWaiting)}`}
+              {capWaiting === 0 && latest?.queueP50Ms !== undefined && latest?.queueP50Ms !== null
+                ? ` · 排队 ${formatMs(latest.queueP50Ms)}`
+                : capWaiting === 0 && defWaiting > 0
+                  ? ` · 延后 ${Math.round(defWaiting)}`
+                  : ''}
             </span>
           </div>
         </div>

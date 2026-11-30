@@ -5,6 +5,7 @@ import type {
   NodeSummary,
   PreemptionEvent,
   RuntimeInfo,
+  ScrapeSettings,
   SnapshotResponse,
   StreamFrame,
   TimeRange,
@@ -25,6 +26,7 @@ interface UseMetricsStreamResult {
   refreshNodes: () => Promise<void>;
   addNode: (payload: { name: string; url: string; headers?: Record<string, string> }) => Promise<NodeSummary>;
   deleteNode: (id: string) => Promise<void>;
+  updateScrapeSettings: (settings: ScrapeSettings) => Promise<RuntimeInfo | null>;
 }
 
 const RANGE_CONFIG: Record<
@@ -196,6 +198,8 @@ export function useMetricsStream(
               const bucketPoint: MetricPoint = {
                 ...latest,
                 ts: minuteBucket,
+                deltaRequests:
+                  (prevLast.deltaRequests ?? 0) + (isNewLowFreqTick ? (latest.deltaRequests ?? 0) : 0),
                 deltaPreemptions:
                   prevLast.deltaPreemptions + (isNewLowFreqTick ? latest.deltaPreemptions : 0),
                 maxKvCachePct: Math.max(
@@ -267,6 +271,23 @@ export function useMetricsStream(
     [refreshNodes],
   );
 
+  const updateScrapeSettings = useCallback(async (settings: ScrapeSettings) => {
+    const res = await fetch('/api/settings/scrape', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(settings),
+    });
+    const body = (await res.json().catch(() => ({}))) as { error?: string; runtime?: RuntimeInfo };
+    if (!res.ok) {
+      throw new Error(body.error || '更新采集配置失败');
+    }
+    if (body.runtime) {
+      setRuntimeInfo(body.runtime);
+      return body.runtime;
+    }
+    return null;
+  }, []);
+
   return {
     nodes,
     clusterSummary,
@@ -282,5 +303,6 @@ export function useMetricsStream(
     refreshNodes,
     addNode,
     deleteNode,
+    updateScrapeSettings,
   };
 }

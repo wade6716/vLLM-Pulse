@@ -549,11 +549,11 @@ func (b *DualRingBuffer) aggregateWindowLocked(minTs int64) WindowStats {
 		return true
 	})
 
-	if stats.TickCount > 1 && lastTs > firstTs {
-		// Include one tick interval for the oldest tick in the window.
-		stats.ElapsedSec = float64(lastTs-firstTs)/1000.0 + 1.0
-	} else if sumDuration > 0 {
+	if sumDuration > 0 {
 		stats.ElapsedSec = sumDuration
+	} else if stats.TickCount > 1 && lastTs > firstTs {
+		// Fallback for hydrated ticks without recorded DurationSec.
+		stats.ElapsedSec = float64(lastTs-firstTs)/1000.0 + 1.0
 	} else if stats.TickCount > 0 {
 		stats.ElapsedSec = 1.0
 	}
@@ -575,6 +575,7 @@ func aggregateMinuteTicks(bucketTs int64, ticks []rawTick) MetricPoint {
 	n := float64(len(ticks))
 	var (
 		sumGen, sumPrompt, sumReq      float64
+		sumDeltaReq                    float64
 		sumRun, sumWait, sumCap, sumDf float64
 		sumKV, maxKV                   float64
 		sumDeltaPreempt                float64
@@ -595,6 +596,7 @@ func aggregateMinuteTicks(bucketTs int64, ticks []rawTick) MetricPoint {
 		sumGen += p.GenTokPerSec
 		sumPrompt += p.PromptTokPerSec
 		sumReq += p.ReqPerSec
+		sumDeltaReq += p.DeltaRequests
 		sumRun += p.Running
 		sumWait += p.Waiting
 		sumCap += p.WaitingCapacity
@@ -636,6 +638,8 @@ func aggregateMinuteTicks(bucketTs int64, ticks []rawTick) MetricPoint {
 		GenTokPerSec:       round2(sumGen / n),
 		PromptTokPerSec:    round2(sumPrompt / n),
 		ReqPerSec:          round2(sumReq / n),
+		DeltaRequests:      sumDeltaReq,
+		TotalRequests:      last.TotalRequests,
 		Running:            round2(sumRun / n),
 		Waiting:            round2(sumWait / n),
 		WaitingCapacity:    round2(sumCap / n),

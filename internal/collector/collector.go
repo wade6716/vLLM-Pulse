@@ -16,27 +16,111 @@ import (
 // PreemptionSink receives preemption events as soon as a scrape detects deltaPreemptions > 0.
 type PreemptionSink func(ev metrics.PreemptionEvent)
 
+// NormalizeScrapeSettings clamps scrape parameters to safe operational bounds.
+func NormalizeScrapeSettings(s metrics.ScrapeSettings) metrics.ScrapeSettings {
+	if s.IntervalMs <= 0 {
+		s.IntervalMs = 1000
+	}
+	if s.IntervalMs < 200 {
+		s.IntervalMs = 200
+	} else if s.IntervalMs > 60000 {
+		s.IntervalMs = 60000
+	}
+
+	if s.IdleIntervalMs <= 0 {
+		s.IdleIntervalMs = 10000
+	}
+	if s.IdleIntervalMs < s.IntervalMs {
+		s.IdleIntervalMs = s.IntervalMs
+	} else if s.IdleIntervalMs > 60000 {
+		s.IdleIntervalMs = 60000
+	}
+
+	if s.IdleAfterSec <= 0 {
+		s.IdleAfterSec = 30
+	}
+	if s.IdleAfterSec < 5 {
+		s.IdleAfterSec = 5
+	} else if s.IdleAfterSec > 600 {
+		s.IdleAfterSec = 600
+	}
+	return s
+}
+
+func computeNextScrapeWait(st metrics.ScrapeSettings, active bool, idleSince *time.Time, now time.Time) (mode string, wait time.Duration) {
+	activeDur := time.Duration(st.IntervalMs) * time.Millisecond
+	if !st.Adaptive {
+		*idleSince = time.Time{}
+		return "active", activeDur
+	}
+	if active {
+		*idleSince = time.Time{}
+		return "active", activeDur
+	}
+	if idleSince.IsZero() {
+		*idleSince = now
+	}
+	idleAfter := time.Duration(st.IdleAfterSec) * time.Second
+	if now.Sub(*idleSince) >= idleAfter {
+		return "idle", time.Duration(st.IdleIntervalMs) * time.Millisecond
+	}
+	return "active", activeDur
+}
+
 // Collector manages independent polling goroutines for every configured vLLM target.
 type Collector struct {
-	mu       sync.Mutex
-	registry *metrics.Registry
-	interval time.Duration
-	timeout  time.Duration
+	mu        sync.Mutex
+	registry  *metrics.Registry
+	settings  metrics.ScrapeSettings
+	timeout   time.Duration
 	onPreempt PreemptionSink
 
 	parentCtx context.Context
 	cancels   map[string]context.CancelFunc
+	wakeChans map[string]chan struct{}
 }
 
-// New creates a Collector for the given registry, scrape interval, and per-request HTTP timeout.
+// New creates a fixed-interval Collector (adaptive disabled for legacy callers/tests).
 func New(registry *metrics.Registry, interval, timeout time.Duration, onPreempt PreemptionSink) *Collector {
+	return NewWithSettings(registry, metrics.ScrapeSettings{
+		IntervalMs:     interval.Milliseconds(),
+		Adaptive:       false,
+		IdleIntervalMs: 10000,
+		IdleAfterSec:   30,
+	}, timeout, onPreempt)
+}
+
+// NewWithSettings creates a Collector with active and adaptive idle scrape settings.
+func NewWithSettings(registry *metrics.Registry, settings metrics.ScrapeSettings, timeout time.Duration, onPreempt PreemptionSink) *Collector {
 	return &Collector{
 		registry:  registry,
-		interval:  interval,
+		settings:  NormalizeScrapeSettings(settings),
 		timeout:   timeout,
 		onPreempt: onPreempt,
 		cancels:   make(map[string]context.CancelFunc),
+		wakeChans: make(map[string]chan struct{}),
 	}
+}
+
+// Settings returns the current normalized scrape settings.
+func (c *Collector) Settings() metrics.ScrapeSettings {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.settings
+}
+
+// UpdateSettings updates polling settings at runtime and wakes all workers immediately.
+func (c *Collector) UpdateSettings(s metrics.ScrapeSettings) {
+	norm := NormalizeScrapeSettings(s)
+	c.mu.Lock()
+	c.settings = norm
+	for _, ch := range c.wakeChans {
+		select {
+		case ch <- struct{}{}:
+		default:
+		}
+	}
+	c.mu.Unlock()
 }
 
 // Start launches independent polling goroutines for all initial nodes.
@@ -67,6 +151,7 @@ func (c *Collector) StopAndRemove(id string) bool {
 	if ok {
 		delete(c.cancels, id)
 	}
+	delete(c.wakeChans, id)
 	c.mu.Unlock()
 
 	if ok && cancel != nil {
@@ -85,7 +170,9 @@ func (c *Collector) startWorker(cfg config.NodeConfig) {
 		oldCancel()
 	}
 	workerCtx, cancel := context.WithCancel(parent)
+	wakeCh := make(chan struct{}, 1)
 	c.cancels[cfg.ID] = cancel
+	c.wakeChans[cfg.ID] = wakeCh
 	c.mu.Unlock()
 
 	client := &http.Client{
@@ -93,27 +180,49 @@ func (c *Collector) startWorker(cfg config.NodeConfig) {
 	}
 
 	go func() {
-		// Immediate initial scrape so UI gets baseline quickly.
-		c.scrapeOnce(workerCtx, client, cfg)
+		var idleSince time.Time
 
-		ticker := time.NewTicker(c.interval)
-		defer ticker.Stop()
+		runTick := func() time.Duration {
+			ok := c.scrapeOnce(workerCtx, client, cfg)
+			st := c.Settings()
+			eng, exists := c.registry.Get(cfg.ID)
+			active := ok && exists && eng.LastTickActive()
+			mode, wait := computeNextScrapeWait(st, active, &idleSince, time.Now())
+			if exists {
+				eng.SetScrapeState(mode, wait.Milliseconds())
+			}
+			return wait
+		}
+
+		wait := runTick()
+		timer := time.NewTimer(wait)
+		defer timer.Stop()
 
 		for {
 			select {
 			case <-workerCtx.Done():
 				return
-			case <-ticker.C:
-				c.scrapeOnce(workerCtx, client, cfg)
+			case <-timer.C:
+				wait = runTick()
+				timer.Reset(wait)
+			case <-wakeCh:
+				if !timer.Stop() {
+					select {
+					case <-timer.C:
+					default:
+					}
+				}
+				wait = runTick()
+				timer.Reset(wait)
 			}
 		}
 	}()
 }
 
-func (c *Collector) scrapeOnce(ctx context.Context, client *http.Client, cfg config.NodeConfig) {
+func (c *Collector) scrapeOnce(ctx context.Context, client *http.Client, cfg config.NodeConfig) bool {
 	eng, ok := c.registry.Get(cfg.ID)
 	if !ok {
-		return
+		return false
 	}
 
 	start := time.Now()
@@ -123,7 +232,7 @@ func (c *Collector) scrapeOnce(ctx context.Context, client *http.Client, cfg con
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, cfg.URL, nil)
 	if err != nil {
 		eng.MarkOffline(time.Now().UnixMilli(), time.Since(start).Milliseconds(), err.Error())
-		return
+		return false
 	}
 	req.Header.Set("Accept", "text/plain; version=0.0.4, */*;q=0.8")
 	for k, v := range cfg.Headers {
@@ -133,7 +242,7 @@ func (c *Collector) scrapeOnce(ctx context.Context, client *http.Client, cfg con
 	resp, err := client.Do(req)
 	if err != nil {
 		eng.MarkOffline(time.Now().UnixMilli(), time.Since(start).Milliseconds(), err.Error())
-		return
+		return false
 	}
 	defer resp.Body.Close()
 
@@ -141,18 +250,19 @@ func (c *Collector) scrapeOnce(ctx context.Context, client *http.Client, cfg con
 		// Drain short body for diagnostics.
 		_, _ = io.CopyN(io.Discard, resp.Body, 4096)
 		eng.MarkOffline(time.Now().UnixMilli(), time.Since(start).Milliseconds(), fmt.Sprintf("HTTP %d", resp.StatusCode))
-		return
+		return false
 	}
 
 	samples, err := promparse.Parse(resp.Body)
 	durationMs := time.Since(start).Milliseconds()
 	if err != nil {
 		eng.MarkOffline(time.Now().UnixMilli(), durationMs, err.Error())
-		return
+		return false
 	}
 
 	_, preemptEv := eng.Ingest(time.Now().UnixMilli(), samples, durationMs)
 	if preemptEv != nil && c.onPreempt != nil {
 		c.onPreempt(*preemptEv)
 	}
+	return true
 }

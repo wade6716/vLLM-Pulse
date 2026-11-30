@@ -239,6 +239,8 @@ export function formatMetricsReport(
   const decode95Stats = summarizeSeries(points.map((p) => p.decodeP95Ms));
 
   const sumPreemptDelta = points.reduce((acc, p) => acc + p.deltaPreemptions, 0);
+  const sumReqDelta = points.reduce((acc, p) => acc + (p.deltaRequests ?? 0), 0);
+  const totalCompleted = summary?.ext?.requests?.total ?? summary?.latest?.totalRequests ?? (points.length > 0 ? points[points.length - 1].totalRequests : undefined);
   const latestPreemptTotal = summary?.latest?.totalPreemptions ?? (points.length > 0 ? points[points.length - 1].totalPreemptions : 0);
 
   const title =
@@ -301,6 +303,7 @@ export function formatMetricsReport(
     lines.push(`| 阶段耗时 Queue/Prefill/Decode (P50) | ${formatMs(queue50Stats.latest)} / ${formatMs(prefill50Stats.latest)} / ${formatMs(decode50Stats.latest)} | P95: ${formatMs(queue95Stats.latest)} / ${formatMs(prefill95Stats.latest)} / ${formatMs(decode95Stats.latest)} | -- | -- | 全链路阶段耗时拆解 |`);
   }
   lines.push(`| 抢占事件 (Preemptions) | +${Math.round(sumPreemptDelta)} | -- | -- | -- | 累计 ${Math.round(latestPreemptTotal)} 次${summary?.lastPreemptionTs ? ` · 最近 ${formatTimeClock(summary.lastPreemptionTs, true)}` : ''} |`);
+  lines.push(`| 已完成请求数 (Success) | ${totalCompleted !== undefined ? formatCompact(totalCompleted) : '--'} | -- | -- | -- | 窗内新增 +${Math.round(sumReqDelta)} 次完成请求 |`);
   lines.push(`| 累计 Token 统计 | -- | -- | -- | -- | 生成 ${formatCompact(summary?.totalGenTokens)} · 提示词 ${formatCompact(summary?.totalPromptTokens)} |`);
 
   const ext = summary?.ext;
