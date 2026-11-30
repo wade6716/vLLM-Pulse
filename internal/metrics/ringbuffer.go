@@ -29,6 +29,59 @@ type rawTick struct {
 	DeltaSpecDraftTokens    float64
 	DeltaSpecAcceptedTokens float64
 	DeltaSpecAcceptedPerPos map[int]float64
+
+	// Extended counter deltas
+	DeltaReqStop            float64
+	DeltaReqLength          float64
+	DeltaReqAbort           float64
+	DeltaReqError           float64
+	DeltaReqRepetition      float64
+	DeltaPromptLocalCompute float64
+	DeltaPromptLocalCache   float64
+	DeltaPromptExtKv        float64
+	DeltaExtPrefixHits      float64
+	DeltaExtPrefixQueries   float64
+	DeltaMmHits             float64
+	DeltaMmQueries          float64
+	DeltaToolInvocations    float64
+	DeltaMfuFlops           float64
+	DeltaMfuReadBytes       float64
+	DeltaMfuWriteBytes      float64
+	DeltaHttp2xx            float64
+	DeltaHttp4xx            float64
+	DeltaHttp5xx            float64
+	DeltaHttpReqBytes       float64
+	DeltaHttpRespBytes      float64
+	DeltaProcessCpuSec      float64
+	DeltaGcCollections      float64
+
+	// Extended histogram bucket deltas (nil when empty on this tick)
+	TpotDeltaBuckets      map[float64]float64
+	E2eDeltaBuckets       map[float64]float64
+	QueueDeltaBuckets     map[float64]float64
+	PrefillDeltaBuckets   map[float64]float64
+	DecodeDeltaBuckets    map[float64]float64
+	InferenceDeltaBuckets map[float64]float64
+	PromptTokDeltaBuckets map[float64]float64
+	GenTokDeltaBuckets    map[float64]float64
+	PrefillKvDeltaBuckets map[float64]float64
+	IterTokDeltaBuckets   map[float64]float64
+	HttpDurDeltaBuckets   map[float64]float64
+
+	// Extended histogram _sum / _count deltas
+	DeltaTtftSum, DeltaTtftCount                   float64
+	DeltaItlSum, DeltaItlCount                     float64
+	DeltaTpotSum, DeltaTpotCount                   float64
+	DeltaE2eSum, DeltaE2eCount                     float64
+	DeltaQueueSum, DeltaQueueCount                 float64
+	DeltaPrefillSum, DeltaPrefillCount             float64
+	DeltaDecodeSum, DeltaDecodeCount               float64
+	DeltaInferenceSum, DeltaInferenceCount         float64
+	DeltaPromptTokHistSum, DeltaPromptTokHistCount float64
+	DeltaGenTokHistSum, DeltaGenTokHistCount       float64
+	DeltaPrefillKvSum, DeltaPrefillKvCount         float64
+	DeltaIterTokSum, DeltaIterTokCount             float64
+	DeltaHttpDurSum, DeltaHttpDurCount             float64
 }
 
 // tickRing is a fixed-capacity circular buffer of rawTick.
@@ -320,6 +373,59 @@ type WindowStats struct {
 	SpecAcceptedPerPos map[int]float64
 	ElapsedSec         float64
 	TickCount          int
+
+	// Extended counter sums
+	ReqStop            float64
+	ReqLength          float64
+	ReqAbort           float64
+	ReqError           float64
+	ReqRepetition      float64
+	PromptLocalCompute float64
+	PromptLocalCache   float64
+	PromptExtKv        float64
+	ExtPrefixHits      float64
+	ExtPrefixQueries   float64
+	MmHits             float64
+	MmQueries          float64
+	ToolInvocations    float64
+	MfuFlops           float64
+	MfuReadBytes       float64
+	MfuWriteBytes      float64
+	Http2xx            float64
+	Http4xx            float64
+	Http5xx            float64
+	HttpReqBytes       float64
+	HttpRespBytes      float64
+	ProcessCpuSec      float64
+	GcCollections      float64
+
+	// Extended histogram buckets
+	TpotBuckets      map[float64]float64
+	E2eBuckets       map[float64]float64
+	QueueBuckets     map[float64]float64
+	PrefillBuckets   map[float64]float64
+	DecodeBuckets    map[float64]float64
+	InferenceBuckets map[float64]float64
+	PromptTokBuckets map[float64]float64
+	GenTokBuckets    map[float64]float64
+	PrefillKvBuckets map[float64]float64
+	IterTokBuckets   map[float64]float64
+	HttpDurBuckets   map[float64]float64
+
+	// Extended histogram _sum / _count sums
+	TtftSum, TtftCount                   float64
+	ItlSum, ItlCount                     float64
+	TpotSum, TpotCount                   float64
+	E2eSum, E2eCount                     float64
+	QueueSum, QueueCount                 float64
+	PrefillSum, PrefillCount             float64
+	DecodeSum, DecodeCount               float64
+	InferenceSum, InferenceCount         float64
+	PromptTokHistSum, PromptTokHistCount float64
+	GenTokHistSum, GenTokHistCount       float64
+	PrefillKvSum, PrefillKvCount         float64
+	IterTokSum, IterTokCount             float64
+	HttpDurSum, HttpDurCount             float64
 }
 
 // AggregateWindow collects reset-safe deltas over ticks with ts >= minTs.
@@ -336,6 +442,17 @@ func (b *DualRingBuffer) aggregateWindowLocked(minTs int64) WindowStats {
 		TtftBuckets:        make(map[float64]float64),
 		ItlBuckets:         make(map[float64]float64),
 		SpecAcceptedPerPos: make(map[int]float64),
+		TpotBuckets:        make(map[float64]float64),
+		E2eBuckets:         make(map[float64]float64),
+		QueueBuckets:       make(map[float64]float64),
+		PrefillBuckets:     make(map[float64]float64),
+		DecodeBuckets:      make(map[float64]float64),
+		InferenceBuckets:   make(map[float64]float64),
+		PromptTokBuckets:   make(map[float64]float64),
+		GenTokBuckets:      make(map[float64]float64),
+		PrefillKvBuckets:   make(map[float64]float64),
+		IterTokBuckets:     make(map[float64]float64),
+		HttpDurBuckets:     make(map[float64]float64),
 	}
 
 	var firstTs, lastTs int64
@@ -366,6 +483,69 @@ func (b *DualRingBuffer) aggregateWindowLocked(minTs int64) WindowStats {
 		for pos, val := range t.DeltaSpecAcceptedPerPos {
 			stats.SpecAcceptedPerPos[pos] += val
 		}
+
+		stats.ReqStop += t.DeltaReqStop
+		stats.ReqLength += t.DeltaReqLength
+		stats.ReqAbort += t.DeltaReqAbort
+		stats.ReqError += t.DeltaReqError
+		stats.ReqRepetition += t.DeltaReqRepetition
+		stats.PromptLocalCompute += t.DeltaPromptLocalCompute
+		stats.PromptLocalCache += t.DeltaPromptLocalCache
+		stats.PromptExtKv += t.DeltaPromptExtKv
+		stats.ExtPrefixHits += t.DeltaExtPrefixHits
+		stats.ExtPrefixQueries += t.DeltaExtPrefixQueries
+		stats.MmHits += t.DeltaMmHits
+		stats.MmQueries += t.DeltaMmQueries
+		stats.ToolInvocations += t.DeltaToolInvocations
+		stats.MfuFlops += t.DeltaMfuFlops
+		stats.MfuReadBytes += t.DeltaMfuReadBytes
+		stats.MfuWriteBytes += t.DeltaMfuWriteBytes
+		stats.Http2xx += t.DeltaHttp2xx
+		stats.Http4xx += t.DeltaHttp4xx
+		stats.Http5xx += t.DeltaHttp5xx
+		stats.HttpReqBytes += t.DeltaHttpReqBytes
+		stats.HttpRespBytes += t.DeltaHttpRespBytes
+		stats.ProcessCpuSec += t.DeltaProcessCpuSec
+		stats.GcCollections += t.DeltaGcCollections
+
+		mergeBucketsInto(stats.TpotBuckets, t.TpotDeltaBuckets)
+		mergeBucketsInto(stats.E2eBuckets, t.E2eDeltaBuckets)
+		mergeBucketsInto(stats.QueueBuckets, t.QueueDeltaBuckets)
+		mergeBucketsInto(stats.PrefillBuckets, t.PrefillDeltaBuckets)
+		mergeBucketsInto(stats.DecodeBuckets, t.DecodeDeltaBuckets)
+		mergeBucketsInto(stats.InferenceBuckets, t.InferenceDeltaBuckets)
+		mergeBucketsInto(stats.PromptTokBuckets, t.PromptTokDeltaBuckets)
+		mergeBucketsInto(stats.GenTokBuckets, t.GenTokDeltaBuckets)
+		mergeBucketsInto(stats.PrefillKvBuckets, t.PrefillKvDeltaBuckets)
+		mergeBucketsInto(stats.IterTokBuckets, t.IterTokDeltaBuckets)
+		mergeBucketsInto(stats.HttpDurBuckets, t.HttpDurDeltaBuckets)
+
+		stats.TtftSum += t.DeltaTtftSum
+		stats.TtftCount += t.DeltaTtftCount
+		stats.ItlSum += t.DeltaItlSum
+		stats.ItlCount += t.DeltaItlCount
+		stats.TpotSum += t.DeltaTpotSum
+		stats.TpotCount += t.DeltaTpotCount
+		stats.E2eSum += t.DeltaE2eSum
+		stats.E2eCount += t.DeltaE2eCount
+		stats.QueueSum += t.DeltaQueueSum
+		stats.QueueCount += t.DeltaQueueCount
+		stats.PrefillSum += t.DeltaPrefillSum
+		stats.PrefillCount += t.DeltaPrefillCount
+		stats.DecodeSum += t.DeltaDecodeSum
+		stats.DecodeCount += t.DeltaDecodeCount
+		stats.InferenceSum += t.DeltaInferenceSum
+		stats.InferenceCount += t.DeltaInferenceCount
+		stats.PromptTokHistSum += t.DeltaPromptTokHistSum
+		stats.PromptTokHistCount += t.DeltaPromptTokHistCount
+		stats.GenTokHistSum += t.DeltaGenTokHistSum
+		stats.GenTokHistCount += t.DeltaGenTokHistCount
+		stats.PrefillKvSum += t.DeltaPrefillKvSum
+		stats.PrefillKvCount += t.DeltaPrefillKvCount
+		stats.IterTokSum += t.DeltaIterTokSum
+		stats.IterTokCount += t.DeltaIterTokCount
+		stats.HttpDurSum += t.DeltaHttpDurSum
+		stats.HttpDurCount += t.DeltaHttpDurCount
 		return true
 	})
 
@@ -381,6 +561,9 @@ func (b *DualRingBuffer) aggregateWindowLocked(minTs int64) WindowStats {
 }
 
 func mergeBucketsInto(dst, src map[float64]float64) {
+	if len(src) == 0 {
+		return
+	}
 	for le, v := range src {
 		if v > 0 {
 			dst[le] += v
@@ -391,7 +574,7 @@ func mergeBucketsInto(dst, src map[float64]float64) {
 func aggregateMinuteTicks(bucketTs int64, ticks []rawTick) MetricPoint {
 	n := float64(len(ticks))
 	var (
-		sumGen, sumPrompt              float64
+		sumGen, sumPrompt, sumReq      float64
 		sumRun, sumWait, sumCap, sumDf float64
 		sumKV, maxKV                   float64
 		sumDeltaPreempt                float64
@@ -400,11 +583,18 @@ func aggregateMinuteTicks(bucketTs int64, ticks []rawTick) MetricPoint {
 	)
 	ttftBuckets := make(map[float64]float64)
 	itlBuckets := make(map[float64]float64)
+	tpotBuckets := make(map[float64]float64)
+	e2eBuckets := make(map[float64]float64)
+	queueBuckets := make(map[float64]float64)
+	prefillBuckets := make(map[float64]float64)
+	decodeBuckets := make(map[float64]float64)
+	inferenceBuckets := make(map[float64]float64)
 
 	for _, t := range ticks {
 		p := t.Point
 		sumGen += p.GenTokPerSec
 		sumPrompt += p.PromptTokPerSec
+		sumReq += p.ReqPerSec
 		sumRun += p.Running
 		sumWait += p.Waiting
 		sumCap += p.WaitingCapacity
@@ -423,6 +613,12 @@ func aggregateMinuteTicks(bucketTs int64, ticks []rawTick) MetricPoint {
 		sumPrefixQ += t.DeltaPrefixQueries
 		mergeBucketsInto(ttftBuckets, t.TtftDeltaBuckets)
 		mergeBucketsInto(itlBuckets, t.ItlDeltaBuckets)
+		mergeBucketsInto(tpotBuckets, t.TpotDeltaBuckets)
+		mergeBucketsInto(e2eBuckets, t.E2eDeltaBuckets)
+		mergeBucketsInto(queueBuckets, t.QueueDeltaBuckets)
+		mergeBucketsInto(prefillBuckets, t.PrefillDeltaBuckets)
+		mergeBucketsInto(decodeBuckets, t.DecodeDeltaBuckets)
+		mergeBucketsInto(inferenceBuckets, t.InferenceDeltaBuckets)
 	}
 
 	last := ticks[len(ticks)-1].Point
@@ -439,6 +635,7 @@ func aggregateMinuteTicks(bucketTs int64, ticks []rawTick) MetricPoint {
 		TimestampMs:        bucketTs,
 		GenTokPerSec:       round2(sumGen / n),
 		PromptTokPerSec:    round2(sumPrompt / n),
+		ReqPerSec:          round2(sumReq / n),
 		Running:            round2(sumRun / n),
 		Waiting:            round2(sumWait / n),
 		WaitingCapacity:    round2(sumCap / n),
@@ -454,6 +651,18 @@ func aggregateMinuteTicks(bucketTs int64, ticks []rawTick) MetricPoint {
 		TtftP95Ms:          HistogramQuantileMs(0.95, ttftBuckets),
 		ItlP50Ms:           HistogramQuantileMs(0.50, itlBuckets),
 		ItlP95Ms:           HistogramQuantileMs(0.95, itlBuckets),
+		TpotP50Ms:          HistogramQuantileMs(0.50, tpotBuckets),
+		TpotP95Ms:          HistogramQuantileMs(0.95, tpotBuckets),
+		E2eP50Ms:           HistogramQuantileMs(0.50, e2eBuckets),
+		E2eP95Ms:           HistogramQuantileMs(0.95, e2eBuckets),
+		QueueP50Ms:         HistogramQuantileMs(0.50, queueBuckets),
+		QueueP95Ms:         HistogramQuantileMs(0.95, queueBuckets),
+		PrefillP50Ms:       HistogramQuantileMs(0.50, prefillBuckets),
+		PrefillP95Ms:       HistogramQuantileMs(0.95, prefillBuckets),
+		DecodeP50Ms:        HistogramQuantileMs(0.50, decodeBuckets),
+		DecodeP95Ms:        HistogramQuantileMs(0.95, decodeBuckets),
+		InferenceP50Ms:     HistogramQuantileMs(0.50, inferenceBuckets),
+		InferenceP95Ms:     HistogramQuantileMs(0.95, inferenceBuckets),
 	}
 }
 
@@ -462,8 +671,29 @@ func aggregateMinuteTicks(bucketTs int64, ticks []rawTick) MetricPoint {
 // Expects cumulative bucket counts keyed by upper bound `le` in seconds (including +Inf).
 // Returns nil when total count <= 0 or no finite buckets exist.
 func HistogramQuantileMs(q float64, buckets map[float64]float64) *float64 {
-	if len(buckets) == 0 || q < 0 || q > 1 {
+	val, ok := histogramQuantile(q, buckets)
+	if !ok {
 		return nil
+	}
+	ms := round2(val * 1000.0)
+	return &ms
+}
+
+// HistogramQuantileValue computes the Prometheus histogram_quantile(q, sum(buckets))
+// using linear interpolation and returns the raw unit value (e.g. tokens).
+// Returns nil when total count <= 0 or no finite buckets exist.
+func HistogramQuantileValue(q float64, buckets map[float64]float64) *float64 {
+	val, ok := histogramQuantile(q, buckets)
+	if !ok {
+		return nil
+	}
+	v := round2(val)
+	return &v
+}
+
+func histogramQuantile(q float64, buckets map[float64]float64) (float64, bool) {
+	if len(buckets) == 0 || q < 0 || q > 1 {
+		return 0, false
 	}
 
 	finiteBounds := make([]float64, 0, len(buckets))
@@ -482,7 +712,7 @@ func HistogramQuantileMs(q float64, buckets map[float64]float64) *float64 {
 		finiteBounds = append(finiteBounds, le)
 	}
 	if len(finiteBounds) == 0 {
-		return nil
+		return 0, false
 	}
 	sort.Float64s(finiteBounds)
 
@@ -502,13 +732,12 @@ func HistogramQuantileMs(q float64, buckets map[float64]float64) *float64 {
 		total = infCount
 	}
 	if total <= 0 {
-		return nil
+		return 0, false
 	}
 
 	rank := q * total
 	if rank <= 0 {
-		zero := 0.0
-		return &zero
+		return 0, true
 	}
 
 	idx := -1
@@ -519,29 +748,23 @@ func HistogramQuantileMs(q float64, buckets map[float64]float64) *float64 {
 		}
 	}
 
-	var secVal float64
 	if idx == -1 {
 		// Falls into +Inf bucket: Prometheus returns the highest finite bucket bound.
-		secVal = finiteBounds[len(finiteBounds)-1]
-	} else {
-		bucketStart := 0.0
-		countStart := 0.0
-		if idx > 0 {
-			bucketStart = finiteBounds[idx-1]
-			countStart = counts[idx-1]
-		}
-		bucketEnd := finiteBounds[idx]
-		countEnd := counts[idx]
-		bucketCount := countEnd - countStart
-		if bucketCount <= 0 {
-			secVal = bucketEnd
-		} else {
-			secVal = bucketStart + (bucketEnd-bucketStart)*((rank-countStart)/bucketCount)
-		}
+		return finiteBounds[len(finiteBounds)-1], true
 	}
-
-	ms := round2(secVal * 1000.0)
-	return &ms
+	bucketStart := 0.0
+	countStart := 0.0
+	if idx > 0 {
+		bucketStart = finiteBounds[idx-1]
+		countStart = counts[idx-1]
+	}
+	bucketEnd := finiteBounds[idx]
+	countEnd := counts[idx]
+	bucketCount := countEnd - countStart
+	if bucketCount <= 0 {
+		return bucketEnd, true
+	}
+	return bucketStart + (bucketEnd-bucketStart)*((rank-countStart)/bucketCount), true
 }
 
 func clampPct(v float64) float64 {

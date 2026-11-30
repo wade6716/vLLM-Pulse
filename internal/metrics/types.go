@@ -21,6 +21,7 @@ type MetricPoint struct {
 	TimestampMs        int64               `json:"ts"`
 	GenTokPerSec       float64             `json:"genTokPerSec"`
 	PromptTokPerSec    float64             `json:"promptTokPerSec"`
+	ReqPerSec          float64             `json:"reqPerSec,omitempty"`
 	Running            float64             `json:"running"`
 	Waiting            float64             `json:"waiting"`
 	WaitingCapacity    float64             `json:"waitingCapacity"`
@@ -36,7 +37,206 @@ type MetricPoint struct {
 	TtftP95Ms          *float64            `json:"ttftP95Ms"`
 	ItlP50Ms           *float64            `json:"itlP50Ms"`
 	ItlP95Ms           *float64            `json:"itlP95Ms"`
+	TpotP50Ms          *float64            `json:"tpotP50Ms,omitempty"`
+	TpotP95Ms          *float64            `json:"tpotP95Ms,omitempty"`
+	E2eP50Ms           *float64            `json:"e2eP50Ms,omitempty"`
+	E2eP95Ms           *float64            `json:"e2eP95Ms,omitempty"`
+	QueueP50Ms         *float64            `json:"queueP50Ms,omitempty"`
+	QueueP95Ms         *float64            `json:"queueP95Ms,omitempty"`
+	PrefillP50Ms       *float64            `json:"prefillP50Ms,omitempty"`
+	PrefillP95Ms       *float64            `json:"prefillP95Ms,omitempty"`
+	DecodeP50Ms        *float64            `json:"decodeP50Ms,omitempty"`
+	DecodeP95Ms        *float64            `json:"decodeP95Ms,omitempty"`
+	InferenceP50Ms     *float64            `json:"inferenceP50Ms,omitempty"`
+	InferenceP95Ms     *float64            `json:"inferenceP95Ms,omitempty"`
 	SpecDecode         *SpecDecodeSnapshot `json:"specDecode,omitempty"`
+}
+
+// EngineSleepState tracks vLLM engine sleep mode status.
+type EngineSleepState struct {
+	State            string `json:"state"` // awake | sleep_l1 | sleep_l2 | sleeping
+	Awake            bool   `json:"awake"`
+	WeightsOffloaded bool   `json:"weightsOffloaded"`
+	DiscardAll       bool   `json:"discardAll"`
+	AwakeNodes       int    `json:"awakeNodes,omitempty"`
+	TotalNodes       int    `json:"totalNodes,omitempty"`
+}
+
+// CacheConfigInfo holds static KV cache configuration attributes from vllm:cache_config_info.
+type CacheConfigInfo struct {
+	BlockSize             string `json:"blockSize,omitempty"`
+	NumGpuBlocks          string `json:"numGpuBlocks,omitempty"`
+	KvCacheSizeTokens     string `json:"kvCacheSizeTokens,omitempty"`
+	GpuMemoryUtilization  string `json:"gpuMemoryUtilization,omitempty"`
+	CacheDtype            string `json:"cacheDtype,omitempty"`
+	EnablePrefixCaching   string `json:"enablePrefixCaching,omitempty"`
+	KvCacheMaxConcurrency string `json:"kvCacheMaxConcurrency,omitempty"`
+	KvOffloadingBackend   string `json:"kvOffloadingBackend,omitempty"`
+	MambaBlockSize        string `json:"mambaBlockSize,omitempty"`
+	MambaSsmCacheDtype    string `json:"mambaSsmCacheDtype,omitempty"`
+	PrefixCachingHashAlgo string `json:"prefixCachingHashAlgo,omitempty"`
+	SlidingWindow         string `json:"slidingWindow,omitempty"`
+}
+
+// RequestStats tracks request QPS and finish reason breakdowns.
+type RequestStats struct {
+	Qps              float64 `json:"qps"`
+	Total            float64 `json:"total"`
+	Stop             float64 `json:"stop"`
+	Length           float64 `json:"length"`
+	Abort            float64 `json:"abort"`
+	Error            float64 `json:"error"`
+	Repetition       float64 `json:"repetition"`
+	WindowStop       float64 `json:"windowStop"`
+	WindowLength     float64 `json:"windowLength"`
+	WindowAbort      float64 `json:"windowAbort"`
+	WindowError      float64 `json:"windowError"`
+	WindowRepetition float64 `json:"windowRepetition"`
+}
+
+// CacheBreakdownStats tracks prompt token sources and prefix/external/multimodal caches.
+type CacheBreakdownStats struct {
+	LocalComputeTotal          float64  `json:"localComputeTotal"`
+	LocalCacheHitTotal         float64  `json:"localCacheHitTotal"`
+	ExternalKvTransferTotal    float64  `json:"externalKvTransferTotal"`
+	PromptCachedTotal          float64  `json:"promptCachedTotal"`
+	LocalComputeRate           float64  `json:"localComputeRate"`
+	LocalCacheHitRate          float64  `json:"localCacheHitRate"`
+	ExternalKvTransferRate     float64  `json:"externalKvTransferRate"`
+	PrefixHitsTotal            float64  `json:"prefixHitsTotal"`
+	PrefixQueriesTotal         float64  `json:"prefixQueriesTotal"`
+	HasExternalPrefix          bool     `json:"hasExternalPrefix"`
+	ExternalPrefixQueriesTotal float64  `json:"externalPrefixQueriesTotal"`
+	ExternalPrefixHitsTotal    float64  `json:"externalPrefixHitsTotal"`
+	ExternalPrefixHitRate      *float64 `json:"externalPrefixHitRate,omitempty"`
+	HasMmCache                 bool     `json:"hasMmCache"`
+	MmCacheQueriesTotal        float64  `json:"mmCacheQueriesTotal"`
+	MmCacheHitsTotal           float64  `json:"mmCacheHitsTotal"`
+	MmCacheHitRate             *float64 `json:"mmCacheHitRate,omitempty"`
+}
+
+// LatencyStageStat captures window average, cumulative average, P50, and P95 in milliseconds.
+type LatencyStageStat struct {
+	WindowAvgMs *float64 `json:"windowAvgMs,omitempty"`
+	CumAvgMs    *float64 `json:"cumAvgMs,omitempty"`
+	P50Ms       *float64 `json:"p50Ms,omitempty"`
+	P95Ms       *float64 `json:"p95Ms,omitempty"`
+}
+
+// LatencyDetailStats breaks down request latency across all vLLM pipeline stages.
+type LatencyDetailStats struct {
+	Ttft      *LatencyStageStat `json:"ttft,omitempty"`
+	Itl       *LatencyStageStat `json:"itl,omitempty"`
+	Tpot      *LatencyStageStat `json:"tpot,omitempty"`
+	E2e       *LatencyStageStat `json:"e2e,omitempty"`
+	Queue     *LatencyStageStat `json:"queue,omitempty"`
+	Inference *LatencyStageStat `json:"inference,omitempty"`
+	Prefill   *LatencyStageStat `json:"prefill,omitempty"`
+	Decode    *LatencyStageStat `json:"decode,omitempty"`
+}
+
+// WorkloadStats captures token length distributions, step batching, and request parameter stats.
+type WorkloadStats struct {
+	AvgPromptTokens         *float64 `json:"avgPromptTokens,omitempty"`
+	CumAvgPromptTokens      *float64 `json:"cumAvgPromptTokens,omitempty"`
+	PromptTokensP50         *float64 `json:"promptTokensP50,omitempty"`
+	PromptTokensP95         *float64 `json:"promptTokensP95,omitempty"`
+	AvgGenTokens            *float64 `json:"avgGenTokens,omitempty"`
+	CumAvgGenTokens         *float64 `json:"cumAvgGenTokens,omitempty"`
+	GenTokensP50            *float64 `json:"genTokensP50,omitempty"`
+	GenTokensP95            *float64 `json:"genTokensP95,omitempty"`
+	AvgPrefillKvComputed    *float64 `json:"avgPrefillKvComputed,omitempty"`
+	CumAvgPrefillKvComputed *float64 `json:"cumAvgPrefillKvComputed,omitempty"`
+	PrefillKvComputedP50    *float64 `json:"prefillKvComputedP50,omitempty"`
+	PrefillKvComputedP95    *float64 `json:"prefillKvComputedP95,omitempty"`
+	AvgIterTokens           *float64 `json:"avgIterTokens,omitempty"`
+	CumAvgIterTokens        *float64 `json:"cumAvgIterTokens,omitempty"`
+	IterTokensP50           *float64 `json:"iterTokensP50,omitempty"`
+	IterTokensP95           *float64 `json:"iterTokensP95,omitempty"`
+	IterStepsPerSec         float64  `json:"iterStepsPerSec"`
+	AvgMaxGenTokens         *float64 `json:"avgMaxGenTokens,omitempty"`
+	AvgParamsMaxTokens      *float64 `json:"avgParamsMaxTokens,omitempty"`
+	AvgParamsN              *float64 `json:"avgParamsN,omitempty"`
+}
+
+// ToolCallStats tracks tool_call_parser_invocations_total counts and invocation rates.
+type ToolCallStats struct {
+	StreamingToolCall      float64 `json:"streamingToolCall"`
+	StreamingNoToolCall    float64 `json:"streamingNoToolCall"`
+	NonStreamingToolCall   float64 `json:"nonStreamingToolCall"`
+	NonStreamingNoToolCall float64 `json:"nonStreamingNoToolCall"`
+	TotalInvocations       float64 `json:"totalInvocations"`
+	TotalToolCalls         float64 `json:"totalToolCalls"`
+	ToolCallRatePct        float64 `json:"toolCallRatePct"`
+	InvocationsPerSec      float64 `json:"invocationsPerSec"`
+}
+
+// MfuStats holds estimated GPU FLOPs and HBM read/write bandwidth rates.
+type MfuStats struct {
+	HasMetrics      bool    `json:"hasMetrics"`
+	TflopsPerGpu    float64 `json:"tflopsPerGpu"`
+	ReadGBPerSec    float64 `json:"readGBPerSec"`
+	WriteGBPerSec   float64 `json:"writeGBPerSec"`
+	TotalFlops      float64 `json:"totalFlops"`
+	TotalReadBytes  float64 `json:"totalReadBytes"`
+	TotalWriteBytes float64 `json:"totalWriteBytes"`
+}
+
+// HttpHandlerStat summarizes requests and average duration for a single HTTP route/method/status.
+type HttpHandlerStat struct {
+	Handler       string   `json:"handler"`
+	Method        string   `json:"method"`
+	Status        string   `json:"status"`
+	Total         float64  `json:"total"`
+	AvgDurationMs *float64 `json:"avgDurationMs,omitempty"`
+}
+
+// HttpStats aggregates API gateway request rates, latencies, and payload throughput.
+type HttpStats struct {
+	Total2xx         float64           `json:"total2xx"`
+	Total4xx         float64           `json:"total4xx"`
+	Total5xx         float64           `json:"total5xx"`
+	ReqPerSec        float64           `json:"reqPerSec"`
+	Err4xxPerSec     float64           `json:"err4xxPerSec"`
+	Err5xxPerSec     float64           `json:"err5xxPerSec"`
+	DurationP50Ms    *float64          `json:"durationP50Ms,omitempty"`
+	DurationP95Ms    *float64          `json:"durationP95Ms,omitempty"`
+	DurationAvgMs    *float64          `json:"durationAvgMs,omitempty"`
+	DurationCumAvgMs *float64          `json:"durationCumAvgMs,omitempty"`
+	ReqBytesPerSec   float64           `json:"reqBytesPerSec"`
+	RespBytesPerSec  float64           `json:"respBytesPerSec"`
+	AvgReqBytes      *float64          `json:"avgReqBytes,omitempty"`
+	AvgRespBytes     *float64          `json:"avgRespBytes,omitempty"`
+	Handlers         []HttpHandlerStat `json:"handlers,omitempty"`
+}
+
+// ProcessStats captures OS process memory, CPU, file descriptors, and Python GC telemetry.
+type ProcessStats struct {
+	RssBytes                float64  `json:"rssBytes"`
+	VmsBytes                float64  `json:"vmsBytes"`
+	CpuPercent              *float64 `json:"cpuPercent,omitempty"`
+	CpuSecondsTotal         float64  `json:"cpuSecondsTotal"`
+	OpenFds                 float64  `json:"openFds"`
+	MaxFds                  float64  `json:"maxFds"`
+	PythonVersion           string   `json:"pythonVersion,omitempty"`
+	GcCollectionsTotal      float64  `json:"gcCollectionsTotal"`
+	GcCollectionsPerMin     float64  `json:"gcCollectionsPerMin"`
+	GcObjectsCollectedTotal float64  `json:"gcObjectsCollectedTotal"`
+	GcUncollectableTotal    float64  `json:"gcUncollectableTotal"`
+}
+
+// ExtendedMetrics holds rich per-node / cluster diagnostics beyond the core time-series.
+type ExtendedMetrics struct {
+	SleepState     *EngineSleepState     `json:"sleepState,omitempty"`
+	CacheConfig    *CacheConfigInfo      `json:"cacheConfig,omitempty"`
+	Requests       *RequestStats         `json:"requests,omitempty"`
+	CacheBreakdown *CacheBreakdownStats  `json:"cacheBreakdown,omitempty"`
+	LatencyDetail  *LatencyDetailStats   `json:"latencyDetail,omitempty"`
+	Workload       *WorkloadStats        `json:"workload,omitempty"`
+	ToolCalls      *ToolCallStats        `json:"toolCalls,omitempty"`
+	Mfu            *MfuStats             `json:"mfu,omitempty"`
+	Http           *HttpStats            `json:"http,omitempty"`
+	Process        *ProcessStats         `json:"process,omitempty"`
 }
 
 // PreemptionEvent captures an exact timestamp where deltaPreemptions > 0 occurred.
@@ -64,9 +264,10 @@ type NodeSummary struct {
 	AlertLevel        string       `json:"alertLevel"` // normal | warn | critical
 	AlertReasons      []string     `json:"alertReasons,omitempty"`
 	LastPreemptionTs  int64        `json:"lastPreemptionTs,omitempty"`
-	TotalGenTokens    float64      `json:"totalGenTokens"`
-	TotalPromptTokens float64      `json:"totalPromptTokens"`
-	Latest            *MetricPoint `json:"latest"`
+	TotalGenTokens    float64          `json:"totalGenTokens"`
+	TotalPromptTokens float64          `json:"totalPromptTokens"`
+	Latest            *MetricPoint     `json:"latest"`
+	Ext               *ExtendedMetrics `json:"ext,omitempty"`
 }
 
 // SnapshotResponse is returned by GET /api/snapshot.

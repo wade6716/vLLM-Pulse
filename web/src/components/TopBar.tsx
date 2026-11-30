@@ -4,9 +4,11 @@ import {
   Check,
   Clock,
   Copy,
+  LayoutGrid,
   Loader2,
   Maximize2,
   Minimize2,
+  Moon,
   Plus,
   ShieldAlert,
   Tv,
@@ -14,7 +16,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { CustomTimeRange, NodeSummary, RuntimeInfo, TimeRange } from '../types';
-import { formatBytes, formatModelDisplay, formatRetentionLabel, formatUptime } from '../utils/format';
+import { formatBytes, formatModelDisplay, formatRetentionLabel, formatSleepState, formatUptime } from '../utils/format';
 import { InfoTip } from './InfoTip';
 
 interface TopBarProps {
@@ -27,6 +29,7 @@ interface TopBarProps {
   onSelectRange: (r: TimeRange) => void;
   onClearCustomRange: () => void;
   onOpenHistoryModal: () => void;
+  onOpenAllMetrics: () => void;
   tvRotate: boolean;
   onToggleTvRotate: () => void;
   lockedByAlert: boolean;
@@ -62,6 +65,7 @@ export function TopBar({
   onSelectRange,
   onClearCustomRange,
   onOpenHistoryModal,
+  onOpenAllMetrics,
   tvRotate,
   onToggleTvRotate,
   lockedByAlert,
@@ -234,6 +238,18 @@ export function TopBar({
             description="基于指标 *_created 暴露的引擎启动时间戳推算连续运行时长；若期间发生容器重启，Counter 基线会自动重置归零。"
           />
         </div>
+
+        {summary?.ext?.sleepState && !summary.ext.sleepState.awake && (
+          <div className="flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#BF5AF2]/20 border border-[#BF5AF2]/35 text-[#DA8FFF] text-[11px] font-medium shrink-0">
+            <Moon className="w-3 h-3" />
+            <span>{formatSleepState(summary.ext.sleepState.state)}</span>
+            <InfoTip
+              title="引擎休眠状态 (Sleep Mode)"
+              formula="vllm:engine_sleep_state"
+              description="当前引擎处于 Sleep Mode（awake=0），吞吐归零属于主动休眠省显存状态而非服务异常。"
+            />
+          </div>
+        )}
       </div>
 
       {/* 右侧：在线呼吸状态 + 7 档时间窗 + 历史查询 + 一键复制 + 全屏 */}
@@ -301,6 +317,17 @@ export function TopBar({
             </button>
           )}
         </div>
+
+        <button
+          type="button"
+          onClick={onOpenAllMetrics}
+          aria-label="打开全量指标全景视图"
+          title="查看当前节点/集群全部原始指标全景（QPS、阶段耗时、负载分布、HTTP 网关与进程资源）"
+          className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-medium border bg-white/[0.06] hover:bg-white/[0.12] text-white/80 hover:text-[#F5F5F7] border-white/[0.08] transition-all cursor-pointer select-none shrink-0"
+        >
+          <LayoutGrid className="w-3.5 h-3.5 text-[#64D2FF]" />
+          <span>全景</span>
+        </button>
 
         <button
           type="button"

@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import type * as echarts from 'echarts';
 import type { MetricPoint, NodeSummary } from '../types';
-import { formatRate } from '../utils/format';
+import { formatCompact, formatMs, formatQps, formatRate } from '../utils/format';
 import { EChartBox } from './EChartBox';
 import { InfoTip } from './InfoTip';
 
@@ -94,6 +94,12 @@ export function KpiRow({ summary, points }: KpiRowProps) {
   const queueCardTone =
     capWaiting >= 5 ? 'apple-card-crit' : capWaiting > 0 ? 'apple-card-warn' : '';
 
+  const ext = summary?.ext;
+  const liveQps = ext?.requests?.qps ?? latest?.reqPerSec;
+  const avgPromptTok = ext?.workload?.avgPromptTokens ?? ext?.workload?.cumAvgPromptTokens;
+  const cachedPromptTotal = ext?.cacheBreakdown?.promptCachedTotal;
+  const winLenTrunc = ext?.requests?.windowLength ?? 0;
+
   return (
     <section className="h-[18.5%] min-h-0 grid grid-cols-4 gap-3">
       {/* 卡片 1：生成吞吐 */}
@@ -104,9 +110,9 @@ export function KpiRow({ summary, points }: KpiRowProps) {
               <span className="w-1.5 h-1.5 rounded-full bg-[#30D158] mr-0.5" />
               <span>生成吞吐</span>
               <InfoTip
-                title="生成吞吐 (Generation Throughput)"
-                formula="vllm:generation_tokens_total · 5s 滑窗速率"
-                description="近 5 秒滑动窗口内每秒生成的输出 Token 数，直接反映 Decode 解码阶段的实时吞吐能力与整体服务产出效率。"
+                title="生成吞吐与请求速率 (QPS)"
+                formula="vllm:generation_tokens_total (5s) · vllm:request_success_total (30s)"
+                description="近 5 秒滑动窗口内每秒生成的输出 Token 数，右侧同步展示近 30 秒完成的请求吞吐（req/s）与引擎步进频率。"
               />
             </div>
             <div className="mt-1.5 flex items-baseline gap-1.5">
@@ -116,7 +122,14 @@ export function KpiRow({ summary, points }: KpiRowProps) {
               <span className="text-xs font-medium text-white/40">tok/s</span>
             </div>
           </div>
-          <span className="text-[11px] font-medium text-white/35 shrink-0">近 5s</span>
+          <div className="flex flex-col items-end gap-1 shrink-0">
+            <span className="text-[11px] font-medium text-white/35">近 5s</span>
+            {liveQps !== undefined && (
+              <span className="px-2 py-0.5 rounded-full bg-[#BF5AF2]/15 text-[#DA8FFF] text-[11px] font-medium tabular-nums">
+                {formatQps(liveQps)} req/s
+              </span>
+            )}
+          </div>
         </div>
         <div className="h-[40%] min-h-[24px] w-full mt-1">
           <EChartBox option={genSpark} />
@@ -131,9 +144,9 @@ export function KpiRow({ summary, points }: KpiRowProps) {
               <span className="w-1.5 h-1.5 rounded-full bg-[#0A84FF] mr-0.5" />
               <span>提示词吞吐</span>
               <InfoTip
-                title="提示词吞吐 (Prompt Throughput)"
-                formula="vllm:prompt_tokens_total · 5s 滑窗速率"
-                description="近 5 秒滑动窗口内每秒处理的输入提示词 Token 数，反映 Prefill 预填充阶段的计算压力；长上下文并发接入时会明显拉高。"
+                title="提示词吞吐与输入长度"
+                formula="vllm:prompt_tokens_total · vllm:request_prompt_tokens"
+                description="近 5 秒滑动窗口内每秒处理的输入提示词 Token 数，反映 Prefill 预填充阶段的计算压力；右上角同时展示单请求平均输入 Token 数。"
               />
             </div>
             <div className="mt-1.5 flex items-baseline gap-1.5">
@@ -143,7 +156,14 @@ export function KpiRow({ summary, points }: KpiRowProps) {
               <span className="text-xs font-medium text-white/40">tok/s</span>
             </div>
           </div>
-          <span className="text-[11px] font-medium text-white/35 shrink-0">近 5s</span>
+          <div className="flex flex-col items-end gap-1 shrink-0">
+            <span className="text-[11px] font-medium text-white/35">近 5s</span>
+            {avgPromptTok !== undefined && avgPromptTok !== null && (
+              <span className="px-2 py-0.5 rounded-full bg-[#0A84FF]/15 text-[#64D2FF] text-[11px] font-medium tabular-nums">
+                均入 {formatCompact(avgPromptTok)}
+              </span>
+            )}
+          </div>
         </div>
         <div className="h-[40%] min-h-[24px] w-full mt-1">
           <EChartBox option={promptSpark} />
@@ -163,7 +183,7 @@ export function KpiRow({ summary, points }: KpiRowProps) {
               <InfoTip
                 title="并发请求与排队原因"
                 formula="vllm:num_requests_running / waiting(_by_reason)"
-                description="当前正在 GPU 推理的请求数与等待调度请求数。「容量不足」代表 KV Cache 空间受限导致阻塞（> 0 即高亮预警）；「延后」代表策略性暂缓调度。"
+                description="当前正在 GPU 推理的请求数与等待调度请求数。「容量不足」代表 KV Cache 空间受限导致阻塞（> 0 即高亮预警）；「延后」代表策略性暂缓调度；同时展示排队 P50 耗时。"
               />
             </div>
             <div className="mt-1.5 flex items-baseline gap-1.5">
@@ -198,7 +218,13 @@ export function KpiRow({ summary, points }: KpiRowProps) {
             >
               容量不足 {Math.round(capWaiting)}
             </span>
-            <span className="px-2 py-0.5 text-white/40">延后 {Math.round(defWaiting)}</span>
+            <span className="px-2 py-0.5 text-white/40">
+              {winLenTrunc > 0
+                ? `截断 +${Math.round(winLenTrunc)}`
+                : latest?.queueP50Ms !== undefined && latest?.queueP50Ms !== null
+                  ? `排队P50 ${formatMs(latest.queueP50Ms)}`
+                  : `延后 ${Math.round(defWaiting)}`}
+            </span>
           </div>
         </div>
         <div className="h-[40%] min-h-[24px] w-full mt-1">
@@ -220,7 +246,7 @@ export function KpiRow({ summary, points }: KpiRowProps) {
               <InfoTip
                 title="Prefix Cache 前缀缓存命中率"
                 formula="Δprefix_cache_hits / Δprefix_cache_queries (近30s)"
-                description="近 30 秒滑动窗口内 KV 前缀缓存命中比例。命中率越高，重复系统提示词与多轮对话的 Prefill 计算开销越低；当 30 秒内无新查询时显示「空闲」而非误报 0%。"
+                description="近 30 秒滑动窗口内 KV 前缀缓存命中比例。命中率越高，重复系统提示词与多轮对话的 Prefill 计算开销越低；右侧同步展示累计省算的缓存 Prompt Token 量。"
               />
             </div>
             <div className="mt-1.5 flex items-baseline gap-1.5">
@@ -240,9 +266,16 @@ export function KpiRow({ summary, points }: KpiRowProps) {
               )}
             </div>
           </div>
-          <span className="text-[11px] font-medium text-white/35 shrink-0">
-            {isPrefixIdle ? '无查询' : '近 30s'}
-          </span>
+          <div className="flex flex-col items-end gap-1 shrink-0">
+            <span className="text-[11px] font-medium text-white/35">
+              {isPrefixIdle ? '无查询' : '近 30s'}
+            </span>
+            {cachedPromptTotal !== undefined && cachedPromptTotal > 0 && (
+              <span className="px-2 py-0.5 rounded-full bg-[#5AC8FA]/15 text-[#64D2FF] text-[11px] font-medium tabular-nums">
+                省算 {formatCompact(cachedPromptTotal)}
+              </span>
+            )}
+          </div>
         </div>
         <div className="h-[40%] min-h-[24px] w-full mt-1">
           <EChartBox option={prefixSpark} />

@@ -326,3 +326,239 @@ func TestHydrateAndCustomRangeFromPersistence(t *testing.T) {
 		t.Fatalf("expected persisted custom range data across restart, got pts=%d evs=%d", len(custom.Points), len(custom.Preemptions))
 	}
 }
+
+func TestExtendedMetricsAndClusterAggregation(t *testing.T) {
+	reg := NewRegistry([]config.NodeConfig{
+		{ID: "n1", Name: "node-1", URL: "http://n1/metrics"},
+		{ID: "n2", Name: "node-2", URL: "http://n2/metrics"},
+	}, 6)
+	e1, _ := reg.Get("n1")
+	e2, _ := reg.Get("n2")
+
+	scrape1 := `
+python_info{implementation="CPython",major="3",minor="12",patchlevel="3",version="3.12.3"} 1.0
+python_gc_objects_collected_total{generation="0"} 1000.0
+python_gc_objects_uncollectable_total{generation="0"} 0.0
+python_gc_collections_total{generation="0"} 100.0
+process_resident_memory_bytes 2754494464.0
+process_virtual_memory_bytes 27518246912.0
+process_start_time_seconds 1794912942.0
+process_cpu_seconds_total 9200.0
+process_open_fds 146.0
+process_max_fds 65535.0
+vllm:engine_sleep_state{engine="0",model_name="Qwen3___8-27B-FP8",sleep_state="awake"} 1.0
+vllm:engine_sleep_state{engine="0",model_name="Qwen3___8-27B-FP8",sleep_state="weights_offloaded"} 0.0
+vllm:engine_sleep_state{engine="0",model_name="Qwen3___8-27B-FP8",sleep_state="discard_all"} 0.0
+vllm:cache_config_info{block_size="800",cache_dtype="auto",enable_prefix_caching="True",engine="0",gpu_memory_utilization="0.95",kv_cache_max_concurrency="1.05",kv_cache_size_tokens="275251",kv_offloading_backend="native",num_gpu_blocks="357"} 1.0
+vllm:num_requests_running{engine="0",model_name="Qwen3___8-27B-FP8"} 26.0
+vllm:num_requests_waiting{engine="0",model_name="Qwen3___8-27B-FP8"} 54.0
+vllm:num_requests_waiting_by_reason{engine="0",model_name="Qwen3___8-27B-FP8",reason="capacity"} 54.0
+vllm:kv_cache_usage_perc{engine="0",model_name="Qwen3___8-27B-FP8"} 0.90
+vllm:num_preemptions_total{engine="0",model_name="Qwen3___8-27B-FP8"} 100.0
+vllm:num_preemptions_created{engine="0",model_name="Qwen3___8-27B-FP8"} 1794913047.0
+vllm:generation_tokens_total{engine="0",model_name="Qwen3___8-27B-FP8"} 10000.0
+vllm:prompt_tokens_total{engine="0",model_name="Qwen3___8-27B-FP8"} 20000.0
+vllm:prompt_tokens_by_source_total{engine="0",model_name="Qwen3___8-27B-FP8",source="local_compute"} 12000.0
+vllm:prompt_tokens_by_source_total{engine="0",model_name="Qwen3___8-27B-FP8",source="local_cache_hit"} 8000.0
+vllm:prompt_tokens_by_source_total{engine="0",model_name="Qwen3___8-27B-FP8",source="external_kv_transfer"} 0.0
+vllm:prompt_tokens_cached_total{engine="0",model_name="Qwen3___8-27B-FP8"} 8000.0
+vllm:request_success_total{engine="0",finished_reason="stop",model_name="Qwen3___8-27B-FP8"} 100.0
+vllm:request_success_total{engine="0",finished_reason="length",model_name="Qwen3___8-27B-FP8"} 5.0
+vllm:request_time_per_output_token_seconds_bucket{engine="0",le="0.025",model_name="Qwen3___8-27B-FP8"} 100.0
+vllm:request_time_per_output_token_seconds_bucket{engine="0",le="+Inf",model_name="Qwen3___8-27B-FP8"} 100.0
+vllm:request_time_per_output_token_seconds_count{engine="0",model_name="Qwen3___8-27B-FP8"} 100.0
+vllm:request_time_per_output_token_seconds_sum{engine="0",model_name="Qwen3___8-27B-FP8"} 1.8
+vllm:inter_token_latency_seconds_bucket{engine="0",le="0.05",model_name="Qwen3___8-27B-FP8"} 1000.0
+vllm:inter_token_latency_seconds_bucket{engine="0",le="+Inf",model_name="Qwen3___8-27B-FP8"} 1000.0
+vllm:inter_token_latency_seconds_count{engine="0",model_name="Qwen3___8-27B-FP8"} 1000.0
+vllm:inter_token_latency_seconds_sum{engine="0",model_name="Qwen3___8-27B-FP8"} 40.0
+vllm:e2e_request_latency_seconds_bucket{engine="0",le="10.0",model_name="Qwen3___8-27B-FP8"} 50.0
+vllm:e2e_request_latency_seconds_bucket{engine="0",le="30.0",model_name="Qwen3___8-27B-FP8"} 100.0
+vllm:e2e_request_latency_seconds_bucket{engine="0",le="+Inf",model_name="Qwen3___8-27B-FP8"} 100.0
+vllm:e2e_request_latency_seconds_count{engine="0",model_name="Qwen3___8-27B-FP8"} 100.0
+vllm:e2e_request_latency_seconds_sum{engine="0",model_name="Qwen3___8-27B-FP8"} 1500.0
+vllm:request_queue_time_seconds_bucket{engine="0",le="1.0",model_name="Qwen3___8-27B-FP8"} 80.0
+vllm:request_queue_time_seconds_bucket{engine="0",le="10.0",model_name="Qwen3___8-27B-FP8"} 100.0
+vllm:request_queue_time_seconds_bucket{engine="0",le="+Inf",model_name="Qwen3___8-27B-FP8"} 100.0
+vllm:request_queue_time_seconds_count{engine="0",model_name="Qwen3___8-27B-FP8"} 100.0
+vllm:request_queue_time_seconds_sum{engine="0",model_name="Qwen3___8-27B-FP8"} 200.0
+vllm:request_prefill_time_seconds_bucket{engine="0",le="0.5",model_name="Qwen3___8-27B-FP8"} 100.0
+vllm:request_prefill_time_seconds_bucket{engine="0",le="+Inf",model_name="Qwen3___8-27B-FP8"} 100.0
+vllm:request_prefill_time_seconds_count{engine="0",model_name="Qwen3___8-27B-FP8"} 100.0
+vllm:request_prefill_time_seconds_sum{engine="0",model_name="Qwen3___8-27B-FP8"} 30.0
+vllm:request_decode_time_seconds_bucket{engine="0",le="10.0",model_name="Qwen3___8-27B-FP8"} 100.0
+vllm:request_decode_time_seconds_bucket{engine="0",le="+Inf",model_name="Qwen3___8-27B-FP8"} 100.0
+vllm:request_decode_time_seconds_count{engine="0",model_name="Qwen3___8-27B-FP8"} 100.0
+vllm:request_decode_time_seconds_sum{engine="0",model_name="Qwen3___8-27B-FP8"} 800.0
+vllm:request_prompt_tokens_bucket{engine="0",le="2000.0",model_name="Qwen3___8-27B-FP8"} 100.0
+vllm:request_prompt_tokens_bucket{engine="0",le="+Inf",model_name="Qwen3___8-27B-FP8"} 100.0
+vllm:request_prompt_tokens_count{engine="0",model_name="Qwen3___8-27B-FP8"} 100.0
+vllm:request_prompt_tokens_sum{engine="0",model_name="Qwen3___8-27B-FP8"} 150000.0
+vllm:request_generation_tokens_bucket{engine="0",le="1000.0",model_name="Qwen3___8-27B-FP8"} 100.0
+vllm:request_generation_tokens_bucket{engine="0",le="+Inf",model_name="Qwen3___8-27B-FP8"} 100.0
+vllm:request_generation_tokens_count{engine="0",model_name="Qwen3___8-27B-FP8"} 100.0
+vllm:request_generation_tokens_sum{engine="0",model_name="Qwen3___8-27B-FP8"} 80000.0
+vllm:iteration_tokens_total_bucket{engine="0",le="64.0",model_name="Qwen3___8-27B-FP8"} 1000.0
+vllm:iteration_tokens_total_bucket{engine="0",le="+Inf",model_name="Qwen3___8-27B-FP8"} 1000.0
+vllm:iteration_tokens_total_count{engine="0",model_name="Qwen3___8-27B-FP8"} 1000.0
+vllm:iteration_tokens_total_sum{engine="0",model_name="Qwen3___8-27B-FP8"} 50000.0
+vllm:tool_call_parser_invocations_total{mode="non_streaming",model_name="Qwen3___8-27B-FP8",outcome="tool_call",request_type="chat_completions"} 10.0
+vllm:tool_call_parser_invocations_total{mode="non_streaming",model_name="Qwen3___8-27B-FP8",outcome="no_tool_call",request_type="chat_completions"} 90.0
+vllm:estimated_flops_per_gpu_total{engine="0",model_name="Qwen3___8-27B-FP8"} 0.0
+http_requests_total{handler="/v1/chat/completions",method="POST",status="2xx"} 100.0
+http_requests_created{handler="/v1/chat/completions",method="POST",status="2xx"} 1794913250.0
+http_requests_total{handler="none",method="GET",status="4xx"} 2.0
+http_requests_created{handler="none",method="GET",status="4xx"} 1794968813.0
+http_request_duration_highr_seconds_bucket{le="10.0"} 50.0
+http_request_duration_highr_seconds_bucket{le="30.0"} 102.0
+http_request_duration_highr_seconds_bucket{le="+Inf"} 102.0
+http_request_duration_highr_seconds_count 102.0
+http_request_duration_highr_seconds_sum 1500.0
+http_request_size_bytes_count{handler="/v1/chat/completions"} 100.0
+http_request_size_bytes_sum{handler="/v1/chat/completions"} 100000.0
+http_response_size_bytes_count{handler="/v1/chat/completions"} 100.0
+http_response_size_bytes_sum{handler="/v1/chat/completions"} 50000.0
+`
+
+	scrape2 := `
+python_info{implementation="CPython",major="3",minor="12",patchlevel="3",version="3.12.3"} 1.0
+python_gc_objects_collected_total{generation="0"} 1200.0
+python_gc_objects_uncollectable_total{generation="0"} 0.0
+python_gc_collections_total{generation="0"} 106.0
+process_resident_memory_bytes 2754494464.0
+process_virtual_memory_bytes 27518246912.0
+process_start_time_seconds 1794912942.0
+process_cpu_seconds_total 9201.5
+process_open_fds 148.0
+process_max_fds 65535.0
+vllm:engine_sleep_state{engine="0",model_name="Qwen3___8-27B-FP8",sleep_state="awake"} 0.0
+vllm:engine_sleep_state{engine="0",model_name="Qwen3___8-27B-FP8",sleep_state="weights_offloaded"} 1.0
+vllm:engine_sleep_state{engine="0",model_name="Qwen3___8-27B-FP8",sleep_state="discard_all"} 0.0
+vllm:cache_config_info{block_size="800",cache_dtype="auto",enable_prefix_caching="True",engine="0",gpu_memory_utilization="0.95",kv_cache_max_concurrency="1.05",kv_cache_size_tokens="275251",kv_offloading_backend="native",num_gpu_blocks="357"} 1.0
+vllm:num_requests_running{engine="0",model_name="Qwen3___8-27B-FP8"} 20.0
+vllm:num_requests_waiting{engine="0",model_name="Qwen3___8-27B-FP8"} 10.0
+vllm:num_requests_waiting_by_reason{engine="0",model_name="Qwen3___8-27B-FP8",reason="capacity"} 10.0
+vllm:kv_cache_usage_perc{engine="0",model_name="Qwen3___8-27B-FP8"} 0.50
+vllm:num_preemptions_total{engine="0",model_name="Qwen3___8-27B-FP8"} 100.0
+vllm:num_preemptions_created{engine="0",model_name="Qwen3___8-27B-FP8"} 1794913047.0
+vllm:generation_tokens_total{engine="0",model_name="Qwen3___8-27B-FP8"} 10500.0
+vllm:prompt_tokens_total{engine="0",model_name="Qwen3___8-27B-FP8"} 21000.0
+vllm:prompt_tokens_by_source_total{engine="0",model_name="Qwen3___8-27B-FP8",source="local_compute"} 12600.0
+vllm:prompt_tokens_by_source_total{engine="0",model_name="Qwen3___8-27B-FP8",source="local_cache_hit"} 8400.0
+vllm:prompt_tokens_by_source_total{engine="0",model_name="Qwen3___8-27B-FP8",source="external_kv_transfer"} 0.0
+vllm:prompt_tokens_cached_total{engine="0",model_name="Qwen3___8-27B-FP8"} 8400.0
+vllm:request_success_total{engine="0",finished_reason="stop",model_name="Qwen3___8-27B-FP8"} 103.0
+vllm:request_success_total{engine="0",finished_reason="length",model_name="Qwen3___8-27B-FP8"} 6.0
+vllm:request_time_per_output_token_seconds_bucket{engine="0",le="0.025",model_name="Qwen3___8-27B-FP8"} 104.0
+vllm:request_time_per_output_token_seconds_bucket{engine="0",le="+Inf",model_name="Qwen3___8-27B-FP8"} 104.0
+vllm:request_time_per_output_token_seconds_count{engine="0",model_name="Qwen3___8-27B-FP8"} 104.0
+vllm:request_time_per_output_token_seconds_sum{engine="0",model_name="Qwen3___8-27B-FP8"} 1.88
+vllm:inter_token_latency_seconds_bucket{engine="0",le="0.05",model_name="Qwen3___8-27B-FP8"} 1050.0
+vllm:inter_token_latency_seconds_bucket{engine="0",le="+Inf",model_name="Qwen3___8-27B-FP8"} 1050.0
+vllm:inter_token_latency_seconds_count{engine="0",model_name="Qwen3___8-27B-FP8"} 1050.0
+vllm:inter_token_latency_seconds_sum{engine="0",model_name="Qwen3___8-27B-FP8"} 42.0
+vllm:e2e_request_latency_seconds_bucket{engine="0",le="10.0",model_name="Qwen3___8-27B-FP8"} 52.0
+vllm:e2e_request_latency_seconds_bucket{engine="0",le="30.0",model_name="Qwen3___8-27B-FP8"} 104.0
+vllm:e2e_request_latency_seconds_bucket{engine="0",le="+Inf",model_name="Qwen3___8-27B-FP8"} 104.0
+vllm:e2e_request_latency_seconds_count{engine="0",model_name="Qwen3___8-27B-FP8"} 104.0
+vllm:e2e_request_latency_seconds_sum{engine="0",model_name="Qwen3___8-27B-FP8"} 1580.0
+vllm:request_queue_time_seconds_bucket{engine="0",le="1.0",model_name="Qwen3___8-27B-FP8"} 84.0
+vllm:request_queue_time_seconds_bucket{engine="0",le="10.0",model_name="Qwen3___8-27B-FP8"} 104.0
+vllm:request_queue_time_seconds_bucket{engine="0",le="+Inf",model_name="Qwen3___8-27B-FP8"} 104.0
+vllm:request_queue_time_seconds_count{engine="0",model_name="Qwen3___8-27B-FP8"} 104.0
+vllm:request_queue_time_seconds_sum{engine="0",model_name="Qwen3___8-27B-FP8"} 204.0
+vllm:request_prefill_time_seconds_bucket{engine="0",le="0.5",model_name="Qwen3___8-27B-FP8"} 104.0
+vllm:request_prefill_time_seconds_bucket{engine="0",le="+Inf",model_name="Qwen3___8-27B-FP8"} 104.0
+vllm:request_prefill_time_seconds_count{engine="0",model_name="Qwen3___8-27B-FP8"} 104.0
+vllm:request_prefill_time_seconds_sum{engine="0",model_name="Qwen3___8-27B-FP8"} 32.0
+vllm:request_decode_time_seconds_bucket{engine="0",le="10.0",model_name="Qwen3___8-27B-FP8"} 104.0
+vllm:request_decode_time_seconds_bucket{engine="0",le="+Inf",model_name="Qwen3___8-27B-FP8"} 104.0
+vllm:request_decode_time_seconds_count{engine="0",model_name="Qwen3___8-27B-FP8"} 104.0
+vllm:request_decode_time_seconds_sum{engine="0",model_name="Qwen3___8-27B-FP8"} 840.0
+vllm:request_prompt_tokens_bucket{engine="0",le="2000.0",model_name="Qwen3___8-27B-FP8"} 104.0
+vllm:request_prompt_tokens_bucket{engine="0",le="+Inf",model_name="Qwen3___8-27B-FP8"} 104.0
+vllm:request_prompt_tokens_count{engine="0",model_name="Qwen3___8-27B-FP8"} 104.0
+vllm:request_prompt_tokens_sum{engine="0",model_name="Qwen3___8-27B-FP8"} 158000.0
+vllm:request_generation_tokens_bucket{engine="0",le="1000.0",model_name="Qwen3___8-27B-FP8"} 104.0
+vllm:request_generation_tokens_bucket{engine="0",le="+Inf",model_name="Qwen3___8-27B-FP8"} 104.0
+vllm:request_generation_tokens_count{engine="0",model_name="Qwen3___8-27B-FP8"} 104.0
+vllm:request_generation_tokens_sum{engine="0",model_name="Qwen3___8-27B-FP8"} 82000.0
+vllm:iteration_tokens_total_bucket{engine="0",le="64.0",model_name="Qwen3___8-27B-FP8"} 1020.0
+vllm:iteration_tokens_total_bucket{engine="0",le="+Inf",model_name="Qwen3___8-27B-FP8"} 1020.0
+vllm:iteration_tokens_total_count{engine="0",model_name="Qwen3___8-27B-FP8"} 1020.0
+vllm:iteration_tokens_total_sum{engine="0",model_name="Qwen3___8-27B-FP8"} 51200.0
+vllm:tool_call_parser_invocations_total{mode="non_streaming",model_name="Qwen3___8-27B-FP8",outcome="tool_call",request_type="chat_completions"} 11.0
+vllm:tool_call_parser_invocations_total{mode="non_streaming",model_name="Qwen3___8-27B-FP8",outcome="no_tool_call",request_type="chat_completions"} 93.0
+vllm:estimated_flops_per_gpu_total{engine="0",model_name="Qwen3___8-27B-FP8"} 0.0
+http_requests_total{handler="/v1/chat/completions",method="POST",status="2xx"} 104.0
+http_requests_created{handler="/v1/chat/completions",method="POST",status="2xx"} 1794913250.0
+http_requests_total{handler="none",method="GET",status="4xx"} 3.0
+http_requests_created{handler="none",method="GET",status="4xx"} 1794968813.0
+http_request_duration_highr_seconds_bucket{le="10.0"} 52.0
+http_request_duration_highr_seconds_bucket{le="30.0"} 107.0
+http_request_duration_highr_seconds_bucket{le="+Inf"} 107.0
+http_request_duration_highr_seconds_count 107.0
+http_request_duration_highr_seconds_sum 1580.0
+http_request_size_bytes_count{handler="/v1/chat/completions"} 104.0
+http_request_size_bytes_sum{handler="/v1/chat/completions"} 104000.0
+http_response_size_bytes_count{handler="/v1/chat/completions"} 104.0
+http_response_size_bytes_sum{handler="/v1/chat/completions"} 54000.0
+`
+
+	// First scrape: all deltas must be zero
+	pt1, _ := e1.Ingest(1794913300000, parseSampleText(t, scrape1), 8)
+	if pt1.ReqPerSec != 0 || pt1.TpotP50Ms != nil || pt1.E2eP50Ms != nil {
+		t.Fatalf("first scrape must baseline deltas to 0/nil, got reqPerSec=%v tpot=%v e2e=%v", pt1.ReqPerSec, pt1.TpotP50Ms, pt1.E2eP50Ms)
+	}
+
+	// Second scrape 1s later: deltas populated
+	pt2, _ := e1.Ingest(1794913301000, parseSampleText(t, scrape2), 8)
+	// elapsed = 2.0s (tick1 + tick2), delta requests = 3 (stop) + 1 (length) = 4 => 2.0 req/s
+	if math.Abs(pt2.ReqPerSec-2.0) > 0.05 {
+		t.Fatalf("expected ReqPerSec=2.0, got %v", pt2.ReqPerSec)
+	}
+	if pt2.TpotP50Ms == nil || pt2.ItlP50Ms == nil {
+		t.Fatalf("expected both TPOT and ITL P50 populated, got tpot=%v itl=%v", pt2.TpotP50Ms, pt2.ItlP50Ms)
+	}
+	if pt2.E2eP50Ms == nil || pt2.QueueP50Ms == nil || pt2.PrefillP50Ms == nil || pt2.DecodeP50Ms == nil {
+		t.Fatalf("expected all stage quantiles populated, got e2e=%v queue=%v prefill=%v decode=%v", pt2.E2eP50Ms, pt2.QueueP50Ms, pt2.PrefillP50Ms, pt2.DecodeP50Ms)
+	}
+
+	s1 := e1.Summary()
+	if s1.Ext == nil || s1.Ext.CacheConfig == nil || s1.Ext.CacheConfig.KvCacheSizeTokens != "275251" {
+		t.Fatalf("expected cache_config_info kvCacheSizeTokens=275251, got %+v", s1.Ext)
+	}
+	if s1.Ext.SleepState == nil || s1.Ext.SleepState.State != "sleep_l1" || s1.Ext.SleepState.Awake {
+		t.Fatalf("expected sleep_l1 state, got %+v", s1.Ext.SleepState)
+	}
+	if s1.Ext.Requests == nil || s1.Ext.Requests.Total != 109 || s1.Ext.Requests.Length != 6 {
+		t.Fatalf("unexpected request stats: %+v", s1.Ext.Requests)
+	}
+	if s1.Ext.Workload == nil || s1.Ext.Workload.IterStepsPerSec <= 0 || s1.Ext.Workload.AvgPromptTokens == nil {
+		t.Fatalf("unexpected workload stats: %+v", s1.Ext.Workload)
+	}
+	if s1.Ext.ToolCalls == nil || s1.Ext.ToolCalls.TotalToolCalls != 11 {
+		t.Fatalf("unexpected tool calls stats: %+v", s1.Ext.ToolCalls)
+	}
+	if s1.Ext.Http == nil || s1.Ext.Http.Total2xx != 104 || s1.Ext.Http.Total4xx != 3 {
+		t.Fatalf("unexpected http stats: %+v", s1.Ext.Http)
+	}
+	if s1.Ext.Process == nil || s1.Ext.Process.PythonVersion != "3.12.3" || s1.Ext.Process.OpenFds != 148 {
+		t.Fatalf("unexpected process stats: %+v", s1.Ext.Process)
+	}
+
+	// Feed second node for cluster aggregation test
+	e2.Ingest(1794913300000, parseSampleText(t, scrape1), 6)
+	e2.Ingest(1794913301000, parseSampleText(t, scrape2), 6)
+
+	cluster := reg.ClusterSummary()
+	if cluster.Ext == nil || cluster.Ext.Requests == nil || cluster.Ext.Process == nil {
+		t.Fatalf("expected cluster Ext populated, got %+v", cluster.Ext)
+	}
+	if cluster.Ext.Requests.Total != 218 {
+		t.Fatalf("expected cluster total requests=218, got %v", cluster.Ext.Requests.Total)
+	}
+	if cluster.Ext.Process.OpenFds != 296 {
+		t.Fatalf("expected cluster open FDs=296, got %v", cluster.Ext.Process.OpenFds)
+	}
+}

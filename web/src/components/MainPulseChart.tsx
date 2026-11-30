@@ -21,6 +21,7 @@ interface SeriesVisibility {
   gen: boolean;
   prompt: boolean;
   kv: boolean;
+  qps: boolean;
   preemptions: boolean;
 }
 
@@ -51,6 +52,7 @@ export function MainPulseChart({ points, preemptions, range }: MainPulseChartPro
     gen: true,
     prompt: true,
     kv: true,
+    qps: false,
     preemptions: true,
   });
 
@@ -64,7 +66,7 @@ export function MainPulseChart({ points, preemptions, range }: MainPulseChartPro
     [points, preemptions, range],
   );
 
-  const hasMain = visible.gen || visible.prompt || visible.kv;
+  const hasMain = visible.gen || visible.prompt || visible.kv || visible.qps;
   const showPreemptPane = visible.preemptions;
   const dualPane = hasMain && showPreemptPane;
   const allHidden = !hasMain && !showPreemptPane;
@@ -77,6 +79,7 @@ export function MainPulseChart({ points, preemptions, range }: MainPulseChartPro
     const genSeries = points.map((p) => [p.ts, p.genTokPerSec]);
     const promptSeries = points.map((p) => [p.ts, p.promptTokPerSec]);
     const kvSeries = kvSmoothed.map(([ts, smoothed]) => [ts, smoothed]);
+    const qpsSeries = points.map((p) => [p.ts, p.reqPerSec ?? 0]);
 
     const showThroughputAxis = visible.gen || visible.prompt;
     const gridLeft = showThroughputAxis || showPreemptPane ? 50 : 20;
@@ -171,12 +174,18 @@ export function MainPulseChart({ points, preemptions, range }: MainPulseChartPro
           axisLabel: { color: 'rgba(235, 235, 245, 0.45)', fontSize: 10, formatter: '{value}%' },
           splitLine: { show: !showThroughputAxis, lineStyle: { color: 'rgba(255, 255, 255, 0.05)' } },
         },
+        {
+          type: 'value',
+          gridIndex: 0,
+          show: false,
+          min: 0,
+        },
       );
     }
 
     const preemptGridIdx = dualPane ? 1 : 0;
     const preemptXAxisIdx = dualPane ? 1 : 0;
-    const preemptYAxisIdx = hasMain ? 2 : 0;
+    const preemptYAxisIdx = hasMain ? 3 : 0;
 
     if (showPreemptPane) {
       const { maxBucketCount, bucketLabel } = preemptSummary;
@@ -326,6 +335,22 @@ export function MainPulseChart({ points, preemptions, range }: MainPulseChartPro
       });
     }
 
+    if (visible.qps) {
+      seriesList.push({
+        name: '请求 QPS',
+        type: 'line',
+        xAxisIndex: 0,
+        yAxisIndex: 2,
+        data: qpsSeries,
+        showSymbol: false,
+        smooth: 0.25,
+        smoothMonotone: 'x',
+        clip: false,
+        itemStyle: { color: '#BF5AF2' },
+        lineStyle: { width: 1.8, color: '#BF5AF2', cap: 'round', join: 'round' },
+      });
+    }
+
     if (showPreemptPane) {
       const { buckets, maxBucketCount, peakBucket } = preemptSummary;
       const barData = buckets.map((b) => {
@@ -441,6 +466,12 @@ export function MainPulseChart({ points, preemptions, range }: MainPulseChartPro
                 <span style="font-variant-numeric:tabular-nums;font-weight:600;color:#F5F5F7">${nearestPt.kvCachePct.toFixed(1)}%${peakSuffix}</span>
               </div>`;
             }
+            if (visible.qps) {
+              html += `<div style="display:flex;justify-content:space-between;align-items:center;gap:16px;margin:2px 0">
+                <span style="color:rgba(245,245,247,0.85)"><span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:#BF5AF2;margin-right:7px"></span>请求 QPS</span>
+                <span style="font-variant-numeric:tabular-nums;font-weight:600;color:#F5F5F7">${(nearestPt.reqPerSec ?? 0).toFixed(2)} req/s</span>
+              </div>`;
+            }
           }
 
           if (showPreemptPane && bucket) {
@@ -502,6 +533,7 @@ export function MainPulseChart({ points, preemptions, range }: MainPulseChartPro
     { key: 'gen', label: '生成吞吐', dotClass: 'bg-[#30D158]' },
     { key: 'prompt', label: '提示词吞吐', dotClass: 'bg-[#0A84FF]' },
     { key: 'kv', label: 'KV 使用率', dotClass: 'bg-[#FF9F0A]' },
+    { key: 'qps', label: '请求 QPS', dotClass: 'bg-[#BF5AF2]' },
     { key: 'preemptions', label: '抢占频率', dotClass: 'bg-[#FF453A]', isBars: true },
   ];
 

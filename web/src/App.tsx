@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { AddNodeModal } from './components/AddNodeModal';
+import { AllMetricsModal } from './components/AllMetricsModal';
 import { DiagnosticPanel } from './components/DiagnosticPanel';
 import { HistoryQueryModal } from './components/HistoryQueryModal';
 import { KpiRow } from './components/KpiRow';
@@ -23,6 +24,7 @@ export function App() {
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [historyModalOpen, setHistoryModalOpen] = useState(false);
+  const [allMetricsOpen, setAllMetricsOpen] = useState(false);
 
   const {
     nodes,
@@ -189,6 +191,7 @@ export function App() {
         onSelectRange={handleSelectPresetRange}
         onClearCustomRange={handleClearCustomRange}
         onOpenHistoryModal={() => setHistoryModalOpen(true)}
+        onOpenAllMetrics={() => setAllMetricsOpen(true)}
         tvRotate={tvRotate}
         onToggleTvRotate={() => setTvRotate(!tvRotate)}
         lockedByAlert={lockedByAlert}
@@ -244,6 +247,13 @@ export function App() {
         mockMode={mockMode}
         onApplyRange={handleApplyCustomRange}
         onResetLive={handleClearCustomRange}
+      />
+
+      <AllMetricsModal
+        open={allMetricsOpen}
+        onClose={() => setAllMetricsOpen(false)}
+        summary={displaySummary}
+        activeNodeLabel={activeNodeLabel}
       />
     </main>
   );

@@ -27,6 +27,10 @@ func TestMockRunnerWarmupAndMetrics(t *testing.T) {
 	if summaries[1].HasSpecDecode {
 		t.Fatalf("expected mock node 1 to have spec decode disabled")
 	}
+	ext := summaries[0].Ext
+	if ext == nil || ext.CacheConfig == nil || ext.Requests == nil || ext.LatencyDetail == nil || ext.Workload == nil || ext.Http == nil || ext.Process == nil {
+		t.Fatalf("expected mock node 0 to have full Ext telemetry populated, got %+v", ext)
+	}
 
 	snap, ok := reg.Snapshot("all", "15m")
 	if !ok || len(snap.Points) < 100 {

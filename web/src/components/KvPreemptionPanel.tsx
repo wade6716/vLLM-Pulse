@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Flame, ShieldCheck, Zap } from 'lucide-react';
 import type * as echarts from 'echarts';
 import type { NodeSummary } from '../types';
-import { formatAgo, kvStatusLabel, kvThresholdColor, kvThresholdTextClass } from '../utils/format';
+import { formatAgo, formatCompact, kvStatusLabel, kvThresholdColor, kvThresholdTextClass } from '../utils/format';
 import { EChartBox } from './EChartBox';
 import { InfoTip } from './InfoTip';
 
@@ -112,6 +112,10 @@ export function KvPreemptionPanel({ summary, nowMs }: KvPreemptionPanelProps) {
         ? 'apple-card-warn'
         : '';
 
+  const cc = summary?.ext?.cacheConfig;
+  const kvTokensNum = cc?.kvCacheSizeTokens ? Number(cc.kvCacheSizeTokens) : NaN;
+  const gpuUtilNum = cc?.gpuMemoryUtilization ? Number(cc.gpuMemoryUtilization) : NaN;
+
   return (
     <div className={`apple-card flex flex-col justify-between p-4 transition-all duration-300 min-h-0 ${cardTone}`}>
       {/* 标题栏 */}
@@ -145,6 +149,40 @@ export function KvPreemptionPanel({ summary, nowMs }: KvPreemptionPanelProps) {
       <div className="flex-1 min-h-0 w-full">
         <EChartBox option={ringOption} />
       </div>
+
+      {/* KV Cache 容量配置信息条 */}
+      {cc && (
+        <div className="shrink-0 mb-2 flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-white/[0.03] border border-white/[0.05] text-[11px] text-white/60 tabular-nums">
+          <div className="flex items-center gap-1.5 min-w-0 truncate">
+            <span>
+              容量 {!Number.isNaN(kvTokensNum) ? `${formatCompact(kvTokensNum)} tok` : '--'}
+            </span>
+            {cc.numGpuBlocks && cc.blockSize && (
+              <>
+                <span className="text-white/20">·</span>
+                <span>{cc.numGpuBlocks}×{cc.blockSize} blk</span>
+              </>
+            )}
+            {!Number.isNaN(gpuUtilNum) && (
+              <>
+                <span className="text-white/20">·</span>
+                <span>显存 {(gpuUtilNum * 100).toFixed(0)}%</span>
+              </>
+            )}
+            {cc.kvCacheMaxConcurrency && (
+              <>
+                <span className="text-white/20">·</span>
+                <span>最大并发 {cc.kvCacheMaxConcurrency}x</span>
+              </>
+            )}
+          </div>
+          <InfoTip
+            title="KV Cache 静态配置 (vllm:cache_config_info)"
+            formula={`dtype=${cc.cacheDtype || 'auto'} · hash=${cc.prefixCachingHashAlgo || '--'}`}
+            description={`KV 总容量 ${cc.kvCacheSizeTokens || '--'} tokens，共 ${cc.numGpuBlocks || '--'} 个 GPU Block（每块 ${cc.blockSize || '--'}）。Prefix Caching=${cc.enablePrefixCaching || '--'}，Offload=${cc.kvOffloadingBackend || '无'}，最大理论满序列并发=${cc.kvCacheMaxConcurrency || '--'}x。`}
+          />
+        </div>
+      )}
 
       {/* 抢占事件脉冲胶囊 */}
       <div

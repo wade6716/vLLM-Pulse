@@ -28,11 +28,48 @@ type mockNodeState struct {
 	specDraftTokens   float64
 	specAcceptedTotal float64
 	specAcceptedPos   [5]float64
+
+	// Extended mock telemetry state
+	reqStop, reqLength, reqAbort float64
+	localCompute, localCacheHit  float64
+	tpotBuckets                  []float64
+	e2eBuckets                   []float64
+	queueBuckets                 []float64
+	prefillBuckets               []float64
+	decodeBuckets                []float64
+	inferBuckets                 []float64
+	promptHistBuckets            []float64
+	genHistBuckets               []float64
+	prefillKvBuckets             []float64
+	iterTokBuckets               []float64
+	ttftSum, ttftCnt             float64
+	itlSum, itlCnt               float64
+	tpotSum, tpotCnt             float64
+	e2eSum, e2eCnt               float64
+	queueSum, queueCnt           float64
+	prefillSum, prefillCnt       float64
+	decodeSum, decodeCnt         float64
+	inferSum, inferCnt           float64
+	promptHistSum, promptHistCnt float64
+	genHistSum, genHistCnt       float64
+	prefillKvSum, prefillKvCnt   float64
+	iterTokSum, iterTokCnt       float64
+	toolCalls, toolMiss          float64
+	http2xx, http4xx             float64
+	httpDurBuckets               []float64
+	httpDurSum, httpDurCnt       float64
+	httpReqBytes, httpRespBytes  float64
+	procCpuSec, gcCollections    float64
+	gcObjects                    float64
 }
 
 var (
-	ttftBounds = []float64{0.02, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0}
-	itlBounds  = []float64{0.005, 0.01, 0.02, 0.035, 0.05, 0.08, 0.12, 0.25}
+	ttftBounds      = []float64{0.02, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0}
+	itlBounds       = []float64{0.005, 0.01, 0.02, 0.035, 0.05, 0.08, 0.12, 0.25}
+	stageSecBounds  = []float64{0.3, 0.5, 0.8, 1.0, 2.5, 5.0, 10.0, 20.0, 40.0, 80.0}
+	tokBounds       = []float64{100, 500, 1000, 2000, 5000, 10000, 20000}
+	iterTokBounds   = []float64{8, 16, 32, 64, 128, 256, 512, 1024, 2048}
+	httpDurBounds   = []float64{0.1, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0}
 )
 
 // MockNodes returns the 3 built-in mock node definitions.
@@ -70,46 +107,118 @@ func NewMockRunner(registry *metrics.Registry, interval time.Duration, onPreempt
 	nowSec := float64(time.Now().Unix())
 	states := []*mockNodeState{
 		{
-			cfg:           MockNodes()[0],
-			modelName:     "Qwen3-27B-FP8",
-			hasSpecDecode: true,
-			createdSec:    nowSec - 142310,
-			preemptions:   7231.0, // Exercises first-scrape baseline protection
-			genTokens:     1842000,
-			promptTokens:  9210000,
-			prefixHits:    320000,
-			prefixQueries: 480000,
-			ttftBuckets:   make([]float64, len(ttftBounds)+1),
-			itlBuckets:    make([]float64, len(itlBounds)+1),
-			specDrafts:    120000,
-			specDraftTokens: 600000,
+			cfg:               MockNodes()[0],
+			modelName:         "Qwen3-27B-FP8",
+			hasSpecDecode:     true,
+			createdSec:        nowSec - 142310,
+			preemptions:       7231.0, // Exercises first-scrape baseline protection
+			genTokens:         1842000,
+			promptTokens:      9210000,
+			prefixHits:        320000,
+			prefixQueries:     480000,
+			ttftBuckets:       make([]float64, len(ttftBounds)+1),
+			itlBuckets:        make([]float64, len(itlBounds)+1),
+			tpotBuckets:       make([]float64, len(itlBounds)+1),
+			e2eBuckets:        make([]float64, len(stageSecBounds)+1),
+			queueBuckets:      make([]float64, len(stageSecBounds)+1),
+			prefillBuckets:    make([]float64, len(stageSecBounds)+1),
+			decodeBuckets:     make([]float64, len(stageSecBounds)+1),
+			inferBuckets:      make([]float64, len(stageSecBounds)+1),
+			promptHistBuckets: make([]float64, len(tokBounds)+1),
+			genHistBuckets:    make([]float64, len(tokBounds)+1),
+			prefillKvBuckets:  make([]float64, len(tokBounds)+1),
+			iterTokBuckets:    make([]float64, len(iterTokBounds)+1),
+			httpDurBuckets:    make([]float64, len(httpDurBounds)+1),
+			specDrafts:        120000,
+			specDraftTokens:   600000,
 			specAcceptedTotal: 396000,
+			reqStop:           199480,
+			reqLength:         808,
+			localCompute:      6100000,
+			localCacheHit:     3110000,
+			toolCalls:         92,
+			toolMiss:          200193,
+			http2xx:           200288,
+			http4xx:           5,
+			httpReqBytes:      1.83e9,
+			httpRespBytes:     1.14e9,
+			procCpuSec:        9200.0,
+			gcCollections:     34596,
+			gcObjects:         6810765,
 		},
 		{
-			cfg:           MockNodes()[1],
-			modelName:     "Llama-3.3-70B-FP8",
-			hasSpecDecode: false,
-			createdSec:    nowSec - 498120,
-			preemptions:   412.0,
-			genTokens:     4210000,
-			promptTokens:  15800000,
-			prefixHits:    610000,
-			prefixQueries: 820000,
-			ttftBuckets:   make([]float64, len(ttftBounds)+1),
-			itlBuckets:    make([]float64, len(itlBounds)+1),
+			cfg:               MockNodes()[1],
+			modelName:         "Llama-3.3-70B-FP8",
+			hasSpecDecode:     false,
+			createdSec:        nowSec - 498120,
+			preemptions:       412.0,
+			genTokens:         4210000,
+			promptTokens:      15800000,
+			prefixHits:        610000,
+			prefixQueries:     820000,
+			ttftBuckets:       make([]float64, len(ttftBounds)+1),
+			itlBuckets:        make([]float64, len(itlBounds)+1),
+			tpotBuckets:       make([]float64, len(itlBounds)+1),
+			e2eBuckets:        make([]float64, len(stageSecBounds)+1),
+			queueBuckets:      make([]float64, len(stageSecBounds)+1),
+			prefillBuckets:    make([]float64, len(stageSecBounds)+1),
+			decodeBuckets:     make([]float64, len(stageSecBounds)+1),
+			inferBuckets:      make([]float64, len(stageSecBounds)+1),
+			promptHistBuckets: make([]float64, len(tokBounds)+1),
+			genHistBuckets:    make([]float64, len(tokBounds)+1),
+			prefillKvBuckets:  make([]float64, len(tokBounds)+1),
+			iterTokBuckets:    make([]float64, len(iterTokBounds)+1),
+			httpDurBuckets:    make([]float64, len(httpDurBounds)+1),
+			reqStop:           310200,
+			reqLength:         420,
+			localCompute:      9400000,
+			localCacheHit:     6400000,
+			toolCalls:         1240,
+			toolMiss:          309380,
+			http2xx:           310620,
+			http4xx:           12,
+			httpReqBytes:      3.1e9,
+			httpRespBytes:     2.2e9,
+			procCpuSec:        14200.0,
+			gcCollections:     51200,
+			gcObjects:         9400000,
 		},
 		{
-			cfg:           MockNodes()[2],
-			modelName:     "DeepSeek-R1-Distill-32B",
-			hasSpecDecode: false,
-			createdSec:    nowSec - 84210,
-			preemptions:   19.0,
-			genTokens:     910000,
-			promptTokens:  3400000,
-			prefixHits:    120000,
-			prefixQueries: 195000,
-			ttftBuckets:   make([]float64, len(ttftBounds)+1),
-			itlBuckets:    make([]float64, len(itlBounds)+1),
+			cfg:               MockNodes()[2],
+			modelName:         "DeepSeek-R1-Distill-32B",
+			hasSpecDecode:     false,
+			createdSec:        nowSec - 84210,
+			preemptions:       19.0,
+			genTokens:         910000,
+			promptTokens:      3400000,
+			prefixHits:        120000,
+			prefixQueries:     195000,
+			ttftBuckets:       make([]float64, len(ttftBounds)+1),
+			itlBuckets:        make([]float64, len(itlBounds)+1),
+			tpotBuckets:       make([]float64, len(itlBounds)+1),
+			e2eBuckets:        make([]float64, len(stageSecBounds)+1),
+			queueBuckets:      make([]float64, len(stageSecBounds)+1),
+			prefillBuckets:    make([]float64, len(stageSecBounds)+1),
+			decodeBuckets:     make([]float64, len(stageSecBounds)+1),
+			inferBuckets:      make([]float64, len(stageSecBounds)+1),
+			promptHistBuckets: make([]float64, len(tokBounds)+1),
+			genHistBuckets:    make([]float64, len(tokBounds)+1),
+			prefillKvBuckets:  make([]float64, len(tokBounds)+1),
+			iterTokBuckets:    make([]float64, len(iterTokBounds)+1),
+			httpDurBuckets:    make([]float64, len(httpDurBounds)+1),
+			reqStop:           68400,
+			reqLength:         112,
+			localCompute:      2100000,
+			localCacheHit:     1300000,
+			toolCalls:         0,
+			toolMiss:          68512,
+			http2xx:           68512,
+			http4xx:           1,
+			httpReqBytes:      6.2e8,
+			httpRespBytes:     5.8e8,
+			procCpuSec:        4100.0,
+			gcCollections:     12800,
+			gcObjects:         2400000,
 		},
 	}
 
@@ -302,12 +411,109 @@ func (m *MockRunner) advanceAndFormat(idx int, st *mockNodeState, sec int64) str
 	st.prefixQueries += queryDelta
 	st.prefixHits += hitDelta
 
-	// Populate TTFT & ITL cumulative histogram buckets when requests occurred.
-	if promptDelta > 0 {
-		addHistogramSample(st.ttftBuckets, ttftBounds, 0.085*ttftScale, 12)
-	}
-	if genDelta > 0 {
-		addHistogramSample(st.itlBuckets, itlBounds, 0.018*itlScale, 30)
+	// Advance extended metrics
+	reqDelta := 0.0
+	if genDelta > 0 || promptDelta > 0 {
+		reqDelta = math.Max(1, math.Round((genDelta+promptDelta)/1600.0))
+		if idx == 0 && sec%15 == 0 {
+			st.reqLength += 1
+		} else {
+			st.reqStop += reqDelta
+		}
+		if queryDelta > 0 {
+			hitRatio := hitDelta / queryDelta
+			st.localCacheHit += math.Round(promptDelta * hitRatio)
+			st.localCompute += math.Round(promptDelta * (1 - hitRatio))
+		} else {
+			st.localCompute += promptDelta
+		}
+		if idx < 2 && sec%4 == 0 {
+			st.toolCalls += 1
+		}
+		st.toolMiss += reqDelta
+		st.http2xx += reqDelta
+		if sec%45 == 0 {
+			st.http4xx += 1
+		}
+		st.httpReqBytes += promptDelta * 4.2
+		st.httpRespBytes += genDelta * 4.1
+		st.procCpuSec += 0.28 + 0.08*math.Sin(float64(sec))
+		if sec%10 == 0 {
+			st.gcCollections += 1
+			st.gcObjects += 180
+		}
+
+		// Populate histograms
+		ttftMed := 0.085 * ttftScale
+		itlMed := 0.018 * itlScale
+		if st.hasSpecDecode {
+			itlMed = 0.042 * itlScale // Spec decode step latency > per-token TPOT
+		}
+		tpotMed := 0.018 * itlScale
+		queueMed := 0.15 * ttftScale
+		if waitingCap > 0 {
+			queueMed = (1.2 + waitingCap*0.45)
+		}
+		prefillMed := 0.35 * ttftScale
+		decodeMed := 14.0 * itlScale
+		inferMed := prefillMed + decodeMed
+		e2eMed := queueMed + inferMed
+
+		addHistogramSample(st.ttftBuckets, ttftBounds, ttftMed, reqDelta*4)
+		st.ttftSum += ttftMed * reqDelta * 4
+		st.ttftCnt += reqDelta * 4
+
+		addHistogramSample(st.itlBuckets, itlBounds, itlMed, 25)
+		st.itlSum += itlMed * 25
+		st.itlCnt += 25
+
+		addHistogramSample(st.tpotBuckets, itlBounds, tpotMed, reqDelta*4)
+		st.tpotSum += tpotMed * reqDelta * 4
+		st.tpotCnt += reqDelta * 4
+
+		addHistogramSample(st.queueBuckets, stageSecBounds, queueMed, reqDelta)
+		st.queueSum += queueMed * reqDelta
+		st.queueCnt += reqDelta
+
+		addHistogramSample(st.prefillBuckets, stageSecBounds, prefillMed, reqDelta)
+		st.prefillSum += prefillMed * reqDelta
+		st.prefillCnt += reqDelta
+
+		addHistogramSample(st.decodeBuckets, stageSecBounds, decodeMed, reqDelta)
+		st.decodeSum += decodeMed * reqDelta
+		st.decodeCnt += reqDelta
+
+		addHistogramSample(st.inferBuckets, stageSecBounds, inferMed, reqDelta)
+		st.inferSum += inferMed * reqDelta
+		st.inferCnt += reqDelta
+
+		addHistogramSample(st.e2eBuckets, stageSecBounds, e2eMed, reqDelta)
+		st.e2eSum += e2eMed * reqDelta
+		st.e2eCnt += reqDelta
+
+		addHistogramSample(st.promptHistBuckets, tokBounds, 1800, reqDelta)
+		st.promptHistSum += 1800 * reqDelta
+		st.promptHistCnt += reqDelta
+
+		addHistogramSample(st.genHistBuckets, tokBounds, 950, reqDelta)
+		st.genHistSum += 950 * reqDelta
+		st.genHistCnt += reqDelta
+
+		addHistogramSample(st.prefillKvBuckets, tokBounds, 1100, reqDelta)
+		st.prefillKvSum += 1100 * reqDelta
+		st.prefillKvCnt += reqDelta
+
+		iterWeight := 22.0
+		batchSize := 32.0 + running*1.5
+		addHistogramSample(st.iterTokBuckets, iterTokBounds, batchSize, iterWeight)
+		st.iterTokSum += batchSize * iterWeight
+		st.iterTokCnt += iterWeight
+
+		addHistogramSample(st.httpDurBuckets, httpDurBounds, e2eMed, reqDelta)
+		st.httpDurSum += e2eMed * reqDelta
+		st.httpDurCnt += reqDelta
+	} else {
+		st.procCpuSec += 0.03
 	}
 
 	var sb strings.Builder
@@ -324,15 +530,62 @@ func (m *MockRunner) advanceAndFormat(idx int, st *mockNodeState, sec int64) str
 	sb.WriteString(fmt.Sprintf("vllm:prefix_cache_hits_total{%s} %.1f\n", lbl, st.prefixHits))
 	sb.WriteString(fmt.Sprintf("vllm:prefix_cache_queries_total{%s} %.1f\n", lbl, st.prefixQueries))
 
-	for i, b := range ttftBounds {
-		sb.WriteString(fmt.Sprintf("vllm:time_to_first_token_seconds_bucket{%s,le=\"%g\"} %.0f\n", lbl, b, st.ttftBuckets[i]))
+	// Sleep state & Cache Config
+	sb.WriteString(fmt.Sprintf("vllm:engine_sleep_state{%s,sleep_state=\"awake\"} 1.0\n", lbl))
+	sb.WriteString(fmt.Sprintf("vllm:engine_sleep_state{%s,sleep_state=\"weights_offloaded\"} 0.0\n", lbl))
+	sb.WriteString(fmt.Sprintf("vllm:engine_sleep_state{%s,sleep_state=\"discard_all\"} 0.0\n", lbl))
+	kvTokens := "275251"
+	gpuBlocks := "357"
+	blockSize := "800"
+	maxConc := "1.05"
+	if idx == 1 {
+		kvTokens = "524288"
+		gpuBlocks = "1024"
+		blockSize = "512"
+		maxConc = "8.50"
+	} else if idx == 2 {
+		kvTokens = "131072"
+		gpuBlocks = "512"
+		blockSize = "256"
+		maxConc = "4.20"
 	}
-	sb.WriteString(fmt.Sprintf("vllm:time_to_first_token_seconds_bucket{%s,le=\"+Inf\"} %.0f\n", lbl, st.ttftBuckets[len(ttftBounds)]))
+	sb.WriteString(fmt.Sprintf("vllm:cache_config_info{block_size=\"%s\",cache_dtype=\"auto\",enable_prefix_caching=\"True\",engine=\"0\",gpu_memory_utilization=\"0.95\",kv_cache_max_concurrency=\"%s\",kv_cache_size_tokens=\"%s\",kv_offloading_backend=\"native\",num_gpu_blocks=\"%s\",prefix_caching_hash_algo=\"sha256\"} 1.0\n", blockSize, maxConc, kvTokens, gpuBlocks))
 
-	for i, b := range itlBounds {
-		sb.WriteString(fmt.Sprintf("vllm:inter_token_latency_seconds_bucket{%s,le=\"%g\"} %.0f\n", lbl, b, st.itlBuckets[i]))
-	}
-	sb.WriteString(fmt.Sprintf("vllm:inter_token_latency_seconds_bucket{%s,le=\"+Inf\"} %.0f\n", lbl, st.itlBuckets[len(itlBounds)]))
+	// Request finish reasons & Prompt sources
+	sb.WriteString(fmt.Sprintf("vllm:request_success_total{%s,finished_reason=\"stop\"} %.1f\n", lbl, st.reqStop))
+	sb.WriteString(fmt.Sprintf("vllm:request_success_total{%s,finished_reason=\"length\"} %.1f\n", lbl, st.reqLength))
+	sb.WriteString(fmt.Sprintf("vllm:request_success_total{%s,finished_reason=\"abort\"} %.1f\n", lbl, st.reqAbort))
+	sb.WriteString(fmt.Sprintf("vllm:request_success_total{%s,finished_reason=\"error\"} 0.0\n", lbl))
+	sb.WriteString(fmt.Sprintf("vllm:request_success_total{%s,finished_reason=\"repetition\"} 0.0\n", lbl))
+	sb.WriteString(fmt.Sprintf("vllm:prompt_tokens_by_source_total{%s,source=\"local_compute\"} %.1f\n", lbl, st.localCompute))
+	sb.WriteString(fmt.Sprintf("vllm:prompt_tokens_by_source_total{%s,source=\"local_cache_hit\"} %.1f\n", lbl, st.localCacheHit))
+	sb.WriteString(fmt.Sprintf("vllm:prompt_tokens_by_source_total{%s,source=\"external_kv_transfer\"} 0.0\n", lbl))
+	sb.WriteString(fmt.Sprintf("vllm:prompt_tokens_cached_total{%s} %.1f\n", lbl, st.localCacheHit))
+	sb.WriteString(fmt.Sprintf("vllm:external_prefix_cache_queries_total{%s} 0.0\n", lbl))
+	sb.WriteString(fmt.Sprintf("vllm:external_prefix_cache_hits_total{%s} 0.0\n", lbl))
+	sb.WriteString(fmt.Sprintf("vllm:mm_cache_queries_total{%s} 0.0\n", lbl))
+	sb.WriteString(fmt.Sprintf("vllm:mm_cache_hits_total{%s} 0.0\n", lbl))
+
+	writeHist(&sb, "vllm:time_to_first_token_seconds", lbl, ttftBounds, st.ttftBuckets, st.ttftSum, st.ttftCnt)
+	writeHist(&sb, "vllm:inter_token_latency_seconds", lbl, itlBounds, st.itlBuckets, st.itlSum, st.itlCnt)
+	writeHist(&sb, "vllm:request_time_per_output_token_seconds", lbl, itlBounds, st.tpotBuckets, st.tpotSum, st.tpotCnt)
+	writeHist(&sb, "vllm:e2e_request_latency_seconds", lbl, stageSecBounds, st.e2eBuckets, st.e2eSum, st.e2eCnt)
+	writeHist(&sb, "vllm:request_queue_time_seconds", lbl, stageSecBounds, st.queueBuckets, st.queueSum, st.queueCnt)
+	writeHist(&sb, "vllm:request_prefill_time_seconds", lbl, stageSecBounds, st.prefillBuckets, st.prefillSum, st.prefillCnt)
+	writeHist(&sb, "vllm:request_decode_time_seconds", lbl, stageSecBounds, st.decodeBuckets, st.decodeSum, st.decodeCnt)
+	writeHist(&sb, "vllm:request_inference_time_seconds", lbl, stageSecBounds, st.inferBuckets, st.inferSum, st.inferCnt)
+	writeHist(&sb, "vllm:request_prompt_tokens", lbl, tokBounds, st.promptHistBuckets, st.promptHistSum, st.promptHistCnt)
+	writeHist(&sb, "vllm:request_generation_tokens", lbl, tokBounds, st.genHistBuckets, st.genHistSum, st.genHistCnt)
+	writeHist(&sb, "vllm:request_prefill_kv_computed_tokens", lbl, tokBounds, st.prefillKvBuckets, st.prefillKvSum, st.prefillKvCnt)
+	writeHist(&sb, "vllm:iteration_tokens_total", lbl, iterTokBounds, st.iterTokBuckets, st.iterTokSum, st.iterTokCnt)
+
+	totalReqCnt := math.Max(1, st.reqStop+st.reqLength)
+	sb.WriteString(fmt.Sprintf("vllm:request_max_num_generation_tokens_count{%s} %.0f\n", lbl, totalReqCnt))
+	sb.WriteString(fmt.Sprintf("vllm:request_max_num_generation_tokens_sum{%s} %.0f\n", lbl, totalReqCnt*950))
+	sb.WriteString(fmt.Sprintf("vllm:request_params_max_tokens_count{%s} %.0f\n", lbl, totalReqCnt))
+	sb.WriteString(fmt.Sprintf("vllm:request_params_max_tokens_sum{%s} %.0f\n", lbl, totalReqCnt*16384))
+	sb.WriteString(fmt.Sprintf("vllm:request_params_n_count{%s} %.0f\n", lbl, totalReqCnt))
+	sb.WriteString(fmt.Sprintf("vllm:request_params_n_sum{%s} %.0f\n", lbl, totalReqCnt))
 
 	if st.hasSpecDecode {
 		sb.WriteString(fmt.Sprintf("vllm:spec_decode_num_drafts_total{%s} %.1f\n", lbl, st.specDrafts))
@@ -343,7 +596,54 @@ func (m *MockRunner) advanceAndFormat(idx int, st *mockNodeState, sec int64) str
 		}
 	}
 
+	// Tool call parser, MFU, HTTP, Process/Python
+	sb.WriteString(fmt.Sprintf("vllm:tool_call_parser_invocations_total{mode=\"non_streaming\",model_name=\"%s\",outcome=\"tool_call\",request_type=\"chat_completions\"} %.1f\n", st.modelName, st.toolCalls))
+	sb.WriteString(fmt.Sprintf("vllm:tool_call_parser_invocations_total{mode=\"non_streaming\",model_name=\"%s\",outcome=\"no_tool_call\",request_type=\"chat_completions\"} %.1f\n", st.modelName, st.toolMiss))
+	sb.WriteString(fmt.Sprintf("vllm:estimated_flops_per_gpu_total{%s} 0.0\n", lbl))
+	sb.WriteString(fmt.Sprintf("vllm:estimated_read_bytes_per_gpu_total{%s} 0.0\n", lbl))
+	sb.WriteString(fmt.Sprintf("vllm:estimated_write_bytes_per_gpu_total{%s} 0.0\n", lbl))
+
+	sb.WriteString(fmt.Sprintf("http_requests_total{handler=\"/v1/chat/completions\",method=\"POST\",status=\"2xx\"} %.1f\n", st.http2xx))
+	sb.WriteString(fmt.Sprintf("http_requests_total{handler=\"/v1/models\",method=\"GET\",status=\"2xx\"} 142.0\n"))
+	sb.WriteString(fmt.Sprintf("http_requests_total{handler=\"none\",method=\"GET\",status=\"4xx\"} %.1f\n", st.http4xx))
+	writeHist(&sb, "http_request_duration_highr_seconds", "", httpDurBounds, st.httpDurBuckets, st.httpDurSum, st.httpDurCnt)
+	sb.WriteString(fmt.Sprintf("http_request_duration_seconds_count{handler=\"/v1/chat/completions\",method=\"POST\"} %.0f\n", st.http2xx))
+	sb.WriteString(fmt.Sprintf("http_request_duration_seconds_sum{handler=\"/v1/chat/completions\",method=\"POST\"} %.2f\n", st.httpDurSum))
+	sb.WriteString(fmt.Sprintf("http_request_size_bytes_count{handler=\"/v1/chat/completions\"} %.0f\n", st.http2xx))
+	sb.WriteString(fmt.Sprintf("http_request_size_bytes_sum{handler=\"/v1/chat/completions\"} %.0f\n", st.httpReqBytes))
+	sb.WriteString(fmt.Sprintf("http_response_size_bytes_count{handler=\"/v1/chat/completions\"} %.0f\n", st.http2xx))
+	sb.WriteString(fmt.Sprintf("http_response_size_bytes_sum{handler=\"/v1/chat/completions\"} %.0f\n", st.httpRespBytes))
+
+	sb.WriteString("python_info{implementation=\"CPython\",major=\"3\",minor=\"12\",patchlevel=\"3\",version=\"3.12.3\"} 1.0\n")
+	sb.WriteString(fmt.Sprintf("python_gc_collections_total{generation=\"0\"} %.1f\n", st.gcCollections))
+	sb.WriteString(fmt.Sprintf("python_gc_objects_collected_total{generation=\"0\"} %.1f\n", st.gcObjects))
+	sb.WriteString("python_gc_objects_uncollectable_total{generation=\"0\"} 0.0\n")
+	sb.WriteString("process_resident_memory_bytes 2754494464.0\n")
+	sb.WriteString("process_virtual_memory_bytes 27518246912.0\n")
+	sb.WriteString(fmt.Sprintf("process_start_time_seconds %.1f\n", st.createdSec))
+	sb.WriteString(fmt.Sprintf("process_cpu_seconds_total %.2f\n", st.procCpuSec))
+	sb.WriteString("process_open_fds 146.0\n")
+	sb.WriteString("process_max_fds 65535.0\n")
+
 	return sb.String()
+}
+
+func writeHist(sb *strings.Builder, base, lbl string, bounds []float64, buckets []float64, sum, cnt float64) {
+	prefix := ""
+	if lbl != "" {
+		prefix = lbl + ","
+	}
+	for i, b := range bounds {
+		sb.WriteString(fmt.Sprintf("%s_bucket{%sle=\"%g\"} %.0f\n", base, prefix, b, buckets[i]))
+	}
+	sb.WriteString(fmt.Sprintf("%s_bucket{%sle=\"+Inf\"} %.0f\n", base, prefix, buckets[len(bounds)]))
+	if lbl != "" {
+		sb.WriteString(fmt.Sprintf("%s_count{%s} %.0f\n", base, lbl, cnt))
+		sb.WriteString(fmt.Sprintf("%s_sum{%s} %.3f\n", base, lbl, sum))
+	} else {
+		sb.WriteString(fmt.Sprintf("%s_count %.0f\n", base, cnt))
+		sb.WriteString(fmt.Sprintf("%s_sum %.3f\n", base, sum))
+	}
 }
 
 func addHistogramSample(buckets []float64, bounds []float64, medianSec float64, weight float64) {

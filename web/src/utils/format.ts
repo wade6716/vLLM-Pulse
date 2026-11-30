@@ -101,3 +101,35 @@ export function kvStatusLabel(pct: number): string {
   if (pct >= 70) return '水位偏高';
   return '显存平稳';
 }
+
+export function formatQps(val: number | undefined | null): string {
+  if (val === undefined || val === null || Number.isNaN(val)) return '--';
+  if (val >= 100) return val.toFixed(0);
+  if (val >= 10) return val.toFixed(1);
+  return val.toFixed(2);
+}
+
+export function formatBytesPerSec(bytesPerSec: number | undefined | null): string {
+  if (bytesPerSec === undefined || bytesPerSec === null || Number.isNaN(bytesPerSec) || bytesPerSec <= 0) {
+    return '0 B/s';
+  }
+  if (bytesPerSec >= 1024 * 1024 * 1024) return `${(bytesPerSec / (1024 * 1024 * 1024)).toFixed(2)} GB/s`;
+  if (bytesPerSec >= 1024 * 1024) return `${(bytesPerSec / (1024 * 1024)).toFixed(2)} MB/s`;
+  if (bytesPerSec >= 1024) return `${(bytesPerSec / 1024).toFixed(1)} KB/s`;
+  return `${Math.round(bytesPerSec)} B/s`;
+}
+
+export function formatSleepState(state?: string): string {
+  switch (state) {
+    case 'awake':
+      return '运行中';
+    case 'sleep_l1':
+      return '休眠 L1 (权重卸载)';
+    case 'sleep_l2':
+      return '休眠 L2 (全量释放)';
+    case 'sleeping':
+      return '休眠中';
+    default:
+      return '未知';
+  }
+}

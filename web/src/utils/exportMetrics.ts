@@ -1,5 +1,14 @@
 import type { MetricPoint, NodeSummary, PreemptionEvent, SnapshotResponse } from '../types';
-import { formatCompact, formatMs, formatTimeClock, formatUptime } from './format';
+import {
+  formatBytes,
+  formatBytesPerSec,
+  formatCompact,
+  formatMs,
+  formatQps,
+  formatSleepState,
+  formatTimeClock,
+  formatUptime,
+} from './format';
 
 interface SeriesStats {
   latest: number | null;
@@ -206,6 +215,7 @@ export function formatMetricsReport(
 
   const genStats = summarizeSeries(points.map((p) => p.genTokPerSec));
   const promptStats = summarizeSeries(points.map((p) => p.promptTokPerSec));
+  const qpsStats = summarizeSeries(points.map((p) => p.reqPerSec));
   const kvStats = summarizeSeries(points.map((p) => p.kvCachePct));
   const maxKvPeak = points.reduce((acc, p) => Math.max(acc, p.kvCachePct, p.maxKvCachePct), 0);
   const runStats = summarizeSeries(points.map((p) => p.running));
@@ -217,6 +227,16 @@ export function formatMetricsReport(
   const ttft95Stats = summarizeSeries(points.map((p) => p.ttftP95Ms));
   const itl50Stats = summarizeSeries(points.map((p) => p.itlP50Ms));
   const itl95Stats = summarizeSeries(points.map((p) => p.itlP95Ms));
+  const tpot50Stats = summarizeSeries(points.map((p) => p.tpotP50Ms));
+  const tpot95Stats = summarizeSeries(points.map((p) => p.tpotP95Ms));
+  const e2e50Stats = summarizeSeries(points.map((p) => p.e2eP50Ms));
+  const e2e95Stats = summarizeSeries(points.map((p) => p.e2eP95Ms));
+  const queue50Stats = summarizeSeries(points.map((p) => p.queueP50Ms));
+  const queue95Stats = summarizeSeries(points.map((p) => p.queueP95Ms));
+  const prefill50Stats = summarizeSeries(points.map((p) => p.prefillP50Ms));
+  const prefill95Stats = summarizeSeries(points.map((p) => p.prefillP95Ms));
+  const decode50Stats = summarizeSeries(points.map((p) => p.decodeP50Ms));
+  const decode95Stats = summarizeSeries(points.map((p) => p.decodeP95Ms));
 
   const sumPreemptDelta = points.reduce((acc, p) => acc + p.deltaPreemptions, 0);
   const latestPreemptTotal = summary?.latest?.totalPreemptions ?? (points.length > 0 ? points[points.length - 1].totalPreemptions : 0);
@@ -253,6 +273,9 @@ export function formatMetricsReport(
   lines.push('| --- | ---: | ---: | ---: | ---: | --- |');
   lines.push(`| 生成吞吐 (tok/s) | ${fmtNum(genStats.latest, 1)} | ${fmtNum(genStats.avg, 1)} | ${fmtNum(genStats.max, 1)} | ${fmtNum(genStats.min, 1)} | 解码阶段吞吐速率 |`);
   lines.push(`| 提示词吞吐 (tok/s) | ${fmtNum(promptStats.latest, 1)} | ${fmtNum(promptStats.avg, 1)} | ${fmtNum(promptStats.max, 1)} | ${fmtNum(promptStats.min, 1)} | 预填充阶段吞吐速率 |`);
+  if (qpsStats.count > 0) {
+    lines.push(`| 请求吞吐 QPS (req/s) | ${formatQps(qpsStats.latest)} | ${formatQps(qpsStats.avg)} | ${formatQps(qpsStats.max)} | ${formatQps(qpsStats.min)} | 30s 滑窗已完成请求速率 |`);
+  }
   lines.push(`| KV Cache 使用率 (%) | ${fmtNum(kvStats.latest, 1, '%')} | ${fmtNum(kvStats.avg, 1, '%')} | ${fmtNum(kvStats.max, 1, '%')} | ${fmtNum(kvStats.min, 1, '%')} | 最高峰值 ${maxKvPeak.toFixed(1)}% · ${kvAlertText(maxKvPeak)} |`);
   lines.push(`| 运行中请求 (Running) | ${fmtNum(runStats.latest, 0)} | ${fmtNum(runStats.avg, 1)} | ${fmtNum(runStats.max, 0)} | ${fmtNum(runStats.min, 0)} | GPU 并发处理中请求数 |`);
   lines.push(`| 排队请求 (Waiting) | ${fmtNum(waitStats.latest, 0)} | ${fmtNum(waitStats.avg, 1)} | ${fmtNum(waitStats.max, 0)} | ${fmtNum(waitStats.min, 0)} | 容量不足 末${fmtNum(capStats.latest, 0)}/峰${fmtNum(capStats.max, 0)} · 延后 末${fmtNum(defStats.latest, 0)}/峰${fmtNum(defStats.max, 0)} |`);
@@ -266,10 +289,71 @@ export function formatMetricsReport(
   }
   lines.push(`| 首字延迟 TTFT P50 (ms) | ${formatMs(ttft50Stats.latest)} | ${formatMs(ttft50Stats.avg)} | ${formatMs(ttft50Stats.max)} | ${formatMs(ttft50Stats.min)} | 30s 滑窗直方图插值 |`);
   lines.push(`| 首字延迟 TTFT P95 (ms) | ${formatMs(ttft95Stats.latest)} | ${formatMs(ttft95Stats.avg)} | ${formatMs(ttft95Stats.max)} | ${formatMs(ttft95Stats.min)} | 30s 滑窗直方图插值 |`);
-  lines.push(`| 字间延迟 ITL P50 (ms) | ${formatMs(itl50Stats.latest)} | ${formatMs(itl50Stats.avg)} | ${formatMs(itl50Stats.max)} | ${formatMs(itl50Stats.min)} | 30s 滑窗直方图插值 |`);
-  lines.push(`| 字间延迟 ITL P95 (ms) | ${formatMs(itl95Stats.latest)} | ${formatMs(itl95Stats.avg)} | ${formatMs(itl95Stats.max)} | ${formatMs(itl95Stats.min)} | 30s 滑窗直方图插值 |`);
+  lines.push(`| 字间延迟 ITL P50 (ms) | ${formatMs(itl50Stats.latest)} | ${formatMs(itl50Stats.avg)} | ${formatMs(itl50Stats.max)} | ${formatMs(itl50Stats.min)} | Step 间延迟 P50 |`);
+  lines.push(`| 字间延迟 ITL P95 (ms) | ${formatMs(itl95Stats.latest)} | ${formatMs(itl95Stats.avg)} | ${formatMs(itl95Stats.max)} | ${formatMs(itl95Stats.min)} | Step 间延迟 P95 |`);
+  if (tpot50Stats.count > 0) {
+    lines.push(`| 单Token耗时 TPOT P50/P95 | ${formatMs(tpot50Stats.latest)} / ${formatMs(tpot95Stats.latest)} | ${formatMs(tpot50Stats.avg)} / ${formatMs(tpot95Stats.avg)} | ${formatMs(tpot95Stats.max)} | -- | request_time_per_output_token_seconds |`);
+  }
+  if (e2e50Stats.count > 0) {
+    lines.push(`| 端到端延迟 E2E P50/P95 | ${formatMs(e2e50Stats.latest)} / ${formatMs(e2e95Stats.latest)} | ${formatMs(e2e50Stats.avg)} / ${formatMs(e2e95Stats.avg)} | ${formatMs(e2e95Stats.max)} | -- | e2e_request_latency_seconds |`);
+  }
+  if (queue50Stats.count > 0) {
+    lines.push(`| 阶段耗时 Queue/Prefill/Decode (P50) | ${formatMs(queue50Stats.latest)} / ${formatMs(prefill50Stats.latest)} / ${formatMs(decode50Stats.latest)} | P95: ${formatMs(queue95Stats.latest)} / ${formatMs(prefill95Stats.latest)} / ${formatMs(decode95Stats.latest)} | -- | -- | 全链路阶段耗时拆解 |`);
+  }
   lines.push(`| 抢占事件 (Preemptions) | +${Math.round(sumPreemptDelta)} | -- | -- | -- | 累计 ${Math.round(latestPreemptTotal)} 次${summary?.lastPreemptionTs ? ` · 最近 ${formatTimeClock(summary.lastPreemptionTs, true)}` : ''} |`);
   lines.push(`| 累计 Token 统计 | -- | -- | -- | -- | 生成 ${formatCompact(summary?.totalGenTokens)} · 提示词 ${formatCompact(summary?.totalPromptTokens)} |`);
+
+  const ext = summary?.ext;
+  if (ext) {
+    lines.push('');
+    lines.push('## 1.5 扩展全景遥测（当前实时状态）');
+    lines.push('');
+    if (ext.sleepState) {
+      lines.push(`- **引擎休眠状态**: ${formatSleepState(ext.sleepState.state)}${ext.sleepState.totalNodes ? ` (${ext.sleepState.awakeNodes ?? 0}/${ext.sleepState.totalNodes} 节点运行中)` : ''}`);
+    }
+    if (ext.cacheConfig) {
+      const cc = ext.cacheConfig;
+      lines.push(
+        `- **KV Cache 配置**: 容量 ${cc.kvCacheSizeTokens ?? '--'} tokens | GPU Blocks ${cc.numGpuBlocks ?? '--'} × Block ${cc.blockSize ?? '--'} | 显存比例 ${cc.gpuMemoryUtilization ?? '--'} | 最大并发 ${cc.kvCacheMaxConcurrency ?? '--'}x | dtype ${cc.cacheDtype ?? '--'}`,
+      );
+    }
+    if (ext.requests) {
+      const r = ext.requests;
+      lines.push(
+        `- **请求完成与结束原因**: QPS ${formatQps(r.qps)} req/s | 累计 ${formatCompact(r.total)} (stop ${formatCompact(r.stop)} / length ${formatCompact(r.length)} / abort ${formatCompact(r.abort)} / error ${formatCompact(r.error)} / repetition ${formatCompact(r.repetition)})`,
+      );
+    }
+    if (ext.workload) {
+      const w = ext.workload;
+      lines.push(
+        `- **负载分布画像**: 输入 ${w.avgPromptTokens?.toFixed(0) ?? '--'} (P95 ${w.promptTokensP95?.toFixed(0) ?? '--'}) | 输出 ${w.avgGenTokens?.toFixed(0) ?? '--'} (P95 ${w.genTokensP95?.toFixed(0) ?? '--'}) | Prefill新算KV ${w.avgPrefillKvComputed?.toFixed(0) ?? '--'} | Step Batch ${w.avgIterTokens?.toFixed(1) ?? '--'} tok (${w.iterStepsPerSec.toFixed(1)} steps/s) | 参数 max_tokens 均值 ${w.avgParamsMaxTokens?.toFixed(0) ?? '--'}`,
+      );
+    }
+    if (ext.cacheBreakdown) {
+      const cb = ext.cacheBreakdown;
+      lines.push(
+        `- **Prompt 来源拆解**: 本地计算 ${formatCompact(cb.localComputeTotal)} (${cb.localComputeRate.toFixed(0)} tok/s) | 本地缓存命中 ${formatCompact(cb.localCacheHitTotal)} (${cb.localCacheHitRate.toFixed(0)} tok/s) | 外部KV传输 ${formatCompact(cb.externalKvTransferTotal)}`,
+      );
+    }
+    if (ext.toolCalls) {
+      const tc = ext.toolCalls;
+      lines.push(
+        `- **Tool Call 解析**: 总调用 ${formatCompact(tc.totalInvocations)} 次 | 触发工具 ${formatCompact(tc.totalToolCalls)} 次 (${tc.toolCallRatePct.toFixed(2)}%) | 速率 ${tc.invocationsPerSec.toFixed(2)} /s`,
+      );
+    }
+    if (ext.http) {
+      const h = ext.http;
+      lines.push(
+        `- **HTTP 网关**: 速率 ${formatQps(h.reqPerSec)} req/s | 2xx ${formatCompact(h.total2xx)} / 4xx ${formatCompact(h.total4xx)} / 5xx ${formatCompact(h.total5xx)} | 耗时 P50/P95 ${formatMs(h.durationP50Ms)} / ${formatMs(h.durationP95Ms)} | 流量 入 ${formatBytesPerSec(h.reqBytesPerSec)} / 出 ${formatBytesPerSec(h.respBytesPerSec)}`,
+      );
+    }
+    if (ext.process) {
+      const p = ext.process;
+      lines.push(
+        `- **进程与运行时**: RSS ${formatBytes(p.rssBytes)} | VMS ${formatBytes(p.vmsBytes)} | CPU ${p.cpuPercent !== undefined && p.cpuPercent !== null ? `${p.cpuPercent.toFixed(1)}%` : '--'} | FD ${Math.round(p.openFds)}/${Math.round(p.maxFds)} | Python ${p.pythonVersion || '--'} (GC ${p.gcCollectionsPerMin.toFixed(1)}/min, 不可回收 ${Math.round(p.gcUncollectableTotal)})`,
+      );
+    }
+  }
 
   const spec = summary?.latest?.specDecode;
   if (!isCluster && summary?.hasSpecDecode && spec?.enabled) {
