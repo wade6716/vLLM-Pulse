@@ -4,6 +4,22 @@
 
 每次发版只需更新根目录 `VERSION` 文件并在本文件顶部添加对应 `## [x.y.z]` 段落，推送至 `main` 分支后 GitHub Actions 将自动打 Tag、提取此处更新说明并发布 Release 与多架构镜像。
 
+## [0.5.0] - 2026-11-30
+
+### ✨ 新特性
+- **自适应采集频率（空闲自动降频 / 活跃立即提频）**：
+  - 按节点独立维护活跃/空闲状态机：连续无有效请求（`running == 0 && waiting == 0` 且无新增 Token/完成请求）达 `idle_after`（默认 `30s`）后，自动将 `/metrics` 轮询降至 `idle_interval`（默认 `10s`）；一旦任意一次采集检测到请求或 Token 增量，立即恢复活跃间隔（默认 `1s`）。
+  - 修正滑窗统计 `aggregateWindowLocked()` 的变步长时长计算，确保空闲切换至活跃时 5s/30s 吞吐与 QPS 准确无尖刺；`--mock` 同步支持自适应演示。
+- **在线热调整 `/metrics` 采集间隔与全量配置**：
+  - 顶栏在线状态胶囊实时展示当前生效频率与模式（`1s` 或 `节能 10s`），点击可弹出 `ScrapeSettingsModal` 在线调整活跃间隔（`200ms~60s`）、自适应开关、空闲降频间隔与空闲判定时长。
+  - 新增 `GET /api/settings/scrape` 与 `PUT /api/settings/scrape` 接口并在 `state.json` 中持久化运行时配置；同步新增 `--adaptive-scrape`、`--idle-interval`、`--idle-after` CLI 参数、对应 `VLLM_PULSE_SCRAPE_*` 环境变量及 YAML 配置项。
+- **主屏突出展示已完成请求数**：
+  - 基于 `vllm:request_success_total` 在 `MetricPoint` 新增 `deltaRequests` / `totalRequests`，在「并发与排队」KPI 卡片突出展示 **累计已完成请求数 + 窗内新增增量**，并同步至 Markdown 导出报告。
+
+### 🐛 修复与体验优化
+- **修复延迟分位数卡片文字裁切与 Y 轴溢出**：将 `实时延迟分位数` 头部优化为「标题 + 三视角切换」与「可开关指标数值胶囊」双行排版，并将 ECharts 左右 Y 轴标题向内对齐、增大左右边距，彻底消除中屏裁切与轴名溢出。
+- **KV 配置数值格式化**：将 `kv_cache_max_concurrency` 格式化为两位小数（如 `2.28x`），避免超长浮点挤占版面。
+
 ## [0.4.0] - 2026-11-30
 
 ### ✨ 新特性
