@@ -52,7 +52,22 @@ function kvAlertText(kv: number): string {
   return '正常 (<70%)';
 }
 
-function bucket15sPoints(points: MetricPoint[]): string[] {
+function chooseStep(spanMs: number): { stepMs: number; label: string; includeDate: boolean } {
+  if (spanMs <= 10 * 60_000) return { stepMs: 15_000, label: '15秒', includeDate: false };
+  if (spanMs <= 35 * 60_000) return { stepMs: 60_000, label: '1分钟', includeDate: false };
+  if (spanMs <= 3 * 3600_000) return { stepMs: 5 * 60_000, label: '5分钟', includeDate: false };
+  if (spanMs <= 26 * 3600_000) return { stepMs: 3600_000, label: '1小时', includeDate: false };
+  return { stepMs: 6 * 3600_000, label: '6小时', includeDate: true };
+}
+
+function fmtBucketTime(ms: number, includeDate: boolean): string {
+  if (!includeDate) return formatTimeClock(ms, true);
+  const d = new Date(ms);
+  const pad = (n: number) => n.toString().padStart(2, '0');
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+function bucketPoints(points: MetricPoint[], stepMs: number, includeDate: boolean): string[] {
   if (points.length === 0) return [];
 
   const buckets = new Map<
@@ -82,7 +97,7 @@ function bucket15sPoints(points: MetricPoint[]): string[] {
   >();
 
   for (const p of points) {
-    const bTs = Math.floor(p.ts / 15000) * 15000;
+    const bTs = Math.floor(p.ts / stepMs) * stepMs;
     let b = buckets.get(bTs);
     if (!b) {
       b = {
@@ -141,7 +156,7 @@ function bucket15sPoints(points: MetricPoint[]): string[] {
     b.preemptDelta += p.deltaPreemptions;
   }
 
-  const ordered = Array.from(buckets.values()).sort((a, b) => a.ts - b.ts).slice(-20);
+  const ordered = Array.from(buckets.values()).sort((a, b) => a.ts - b.ts).slice(-24);
   return ordered.map((b) => {
     const gen = (b.genSum / b.n).toFixed(0);
     const prompt = (b.promptSum / b.n).toFixed(0);
@@ -160,13 +175,22 @@ function bucket15sPoints(points: MetricPoint[]): string[] {
         ? `${formatMs(b.itl50Sum / b.itl50Cnt)}/${formatMs(b.itl95Sum / b.itl95Cnt)}`
         : '--';
     const preStr = b.preemptDelta > 0 ? `+${Math.round(b.preemptDelta)}` : '0';
-    return `| ${formatTimeClock(b.ts, true)} | ${gen} | ${prompt} | ${kvAvg}/${kvPeak} | ${run}/${wait} (${cap}) | ${cacheStr} | ${ttftStr} | ${itlStr} | ${preStr} |`;
+    return `| ${fmtBucketTime(b.ts, includeDate)} | ${gen} | ${prompt} | ${kvAvg}/${kvPeak} | ${run}/${wait} (${cap}) | ${cacheStr} | ${ttftStr} | ${itlStr} | ${preStr} |`;
   });
 }
 
-export function formatFiveMinuteReport(
+function formatSpanText(spanMs: number): string {
+  const sec = Math.max(1, Math.round(spanMs / 1000));
+  if (sec < 120) return `${sec} 秒`;
+  const min = Math.round(sec / 60);
+  if (min < 120) return `${min} 分钟`;
+  const hrs = (sec / 3600).toFixed(1);
+  return `${hrs} 小时`;
+}
+
+export function formatMetricsReport(
   snapshot: SnapshotResponse,
-  opts?: { appVersion?: string; mockMode?: boolean },
+  opts?: { appVersion?: string; mockMode?: boolean; titleOverride?: string },
 ): string {
   const now = Date.now();
   const points = snapshot.points ?? [];
@@ -175,9 +199,10 @@ export function formatFiveMinuteReport(
   const nodes = snapshot.nodes ?? [];
   const isCluster = snapshot.nodeId === 'all';
 
-  const startTs = points.length > 0 ? points[0].ts : now;
-  const endTs = points.length > 0 ? points[points.length - 1].ts : now;
-  const spanSec = points.length > 1 ? Math.max(1, Math.round((endTs - startTs) / 1000)) : points.length;
+  const startTs = snapshot.fromMs ?? (points.length > 0 ? points[0].ts : now);
+  const endTs = snapshot.toMs ?? (points.length > 0 ? points[points.length - 1].ts : now);
+  const spanMs = Math.max(1000, endTs - startTs);
+  const stepCfg = chooseStep(spanMs);
 
   const genStats = summarizeSeries(points.map((p) => p.genTokPerSec));
   const promptStats = summarizeSeries(points.map((p) => p.promptTokPerSec));
@@ -196,8 +221,16 @@ export function formatFiveMinuteReport(
   const sumPreemptDelta = points.reduce((acc, p) => acc + p.deltaPreemptions, 0);
   const latestPreemptTotal = summary?.latest?.totalPreemptions ?? (points.length > 0 ? points[points.length - 1].totalPreemptions : 0);
 
+  const title =
+    opts?.titleOverride ??
+    (snapshot.range === 'custom'
+      ? '# vLLM-Pulse 历史区间指标快照'
+      : snapshot.range === '5m'
+        ? '# vLLM-Pulse 近5分钟指标快照'
+        : `# vLLM-Pulse 指标快照 (${snapshot.range})`);
+
   const lines: string[] = [];
-  lines.push('# vLLM-Pulse 近5分钟指标快照');
+  lines.push(title);
   lines.push('');
   lines.push(`- **导出时间**: ${fmtLocalIso(now)} (${new Date(now).toISOString()})`);
   if (isCluster) {
@@ -211,25 +244,25 @@ export function formatFiveMinuteReport(
     `- **状态与环境**: ${summary?.status ?? 'UNKNOWN'} | 采集耗时 ${summary?.scrapeDurationMs ?? 0}ms | 运行时长 ${formatUptime(summary?.uptimeSec ?? 0)} | 告警等级 ${summary?.alertLevel ?? 'normal'}${alertReasons} | 数据源 ${opts?.mockMode ? 'mock' : 'live'}${opts?.appVersion ? ` | 版本 ${opts.appVersion}` : ''}`,
   );
   lines.push(
-    `- **采样窗口**: ${formatTimeClock(startTs, true)} ~ ${formatTimeClock(endTs, true)} (1s 粒度共 ${points.length} 点, 覆盖约 ${spanSec}s)`,
+    `- **查询窗口**: ${fmtLocalIso(startTs)} ~ ${fmtLocalIso(endTs)} (跨度约 ${formatSpanText(spanMs)}, 共 ${points.length} 个采样点)`,
   );
   lines.push('');
-  lines.push('## 1. 核心指标统计摘要（近 5 分钟）');
+  lines.push('## 1. 核心指标统计摘要');
   lines.push('');
-  lines.push('| 指标 | 最新值 | 均值 | 峰值 | 最小值 | 说明 |');
+  lines.push('| 指标 | 最新/末值 | 均值 | 峰值 | 最小值 | 说明 |');
   lines.push('| --- | ---: | ---: | ---: | ---: | --- |');
-  lines.push(`| 生成吞吐 (tok/s) | ${fmtNum(genStats.latest, 1)} | ${fmtNum(genStats.avg, 1)} | ${fmtNum(genStats.max, 1)} | ${fmtNum(genStats.min, 1)} | 5s 滑动窗口解码速率 |`);
-  lines.push(`| 提示词吞吐 (tok/s) | ${fmtNum(promptStats.latest, 1)} | ${fmtNum(promptStats.avg, 1)} | ${fmtNum(promptStats.max, 1)} | ${fmtNum(promptStats.min, 1)} | 5s 滑动窗口预填充速率 |`);
-  lines.push(`| KV Cache 使用率 (%) | ${fmtNum(kvStats.latest, 1, '%')} | ${fmtNum(kvStats.avg, 1, '%')} | ${fmtNum(kvStats.max, 1, '%')} | ${fmtNum(kvStats.min, 1, '%')} | 最高单引擎峰值 ${maxKvPeak.toFixed(1)}% · ${kvAlertText(maxKvPeak)} |`);
+  lines.push(`| 生成吞吐 (tok/s) | ${fmtNum(genStats.latest, 1)} | ${fmtNum(genStats.avg, 1)} | ${fmtNum(genStats.max, 1)} | ${fmtNum(genStats.min, 1)} | 解码阶段吞吐速率 |`);
+  lines.push(`| 提示词吞吐 (tok/s) | ${fmtNum(promptStats.latest, 1)} | ${fmtNum(promptStats.avg, 1)} | ${fmtNum(promptStats.max, 1)} | ${fmtNum(promptStats.min, 1)} | 预填充阶段吞吐速率 |`);
+  lines.push(`| KV Cache 使用率 (%) | ${fmtNum(kvStats.latest, 1, '%')} | ${fmtNum(kvStats.avg, 1, '%')} | ${fmtNum(kvStats.max, 1, '%')} | ${fmtNum(kvStats.min, 1, '%')} | 最高峰值 ${maxKvPeak.toFixed(1)}% · ${kvAlertText(maxKvPeak)} |`);
   lines.push(`| 运行中请求 (Running) | ${fmtNum(runStats.latest, 0)} | ${fmtNum(runStats.avg, 1)} | ${fmtNum(runStats.max, 0)} | ${fmtNum(runStats.min, 0)} | GPU 并发处理中请求数 |`);
-  lines.push(`| 排队请求 (Waiting) | ${fmtNum(waitStats.latest, 0)} | ${fmtNum(waitStats.avg, 1)} | ${fmtNum(waitStats.max, 0)} | ${fmtNum(waitStats.min, 0)} | 容量不足 最新${fmtNum(capStats.latest, 0)}/峰值${fmtNum(capStats.max, 0)} · 延后 最新${fmtNum(defStats.latest, 0)}/峰值${fmtNum(defStats.max, 0)} |`);
+  lines.push(`| 排队请求 (Waiting) | ${fmtNum(waitStats.latest, 0)} | ${fmtNum(waitStats.avg, 1)} | ${fmtNum(waitStats.max, 0)} | ${fmtNum(waitStats.min, 0)} | 容量不足 末${fmtNum(capStats.latest, 0)}/峰${fmtNum(capStats.max, 0)} · 延后 末${fmtNum(defStats.latest, 0)}/峰${fmtNum(defStats.max, 0)} |`);
   if (prefixStats.count === 0) {
-    lines.push('| Prefix Cache 命中率 (%) | IDLE | -- | -- | -- | 近 5 分钟内 Δqueries = 0（空闲） |');
+    lines.push('| Prefix Cache 命中率 (%) | IDLE | -- | -- | -- | 该时段内 Δqueries = 0（空闲） |');
   } else {
     const activeNote = summary?.latest?.prefixCacheIdle
-      ? `当前空闲 · 窗口内 ${prefixStats.count}/${points.length} 点有查询`
-      : `30s 滑窗命中率 · ${prefixStats.count}/${points.length} 点有查询`;
-    lines.push(`| Prefix Cache 命中率 (%) | ${summary?.latest?.prefixCacheIdle ? 'IDLE' : fmtNum(prefixStats.latest, 1, '%')} | ${fmtNum(prefixStats.avg, 1, '%')} | ${fmtNum(prefixStats.max, 1, '%')} | ${fmtNum(prefixStats.min, 1, '%')} | ${activeNote} |`);
+      ? `当前空闲 · 时段内 ${prefixStats.count}/${points.length} 点有查询`
+      : `时段内 ${prefixStats.count}/${points.length} 点有查询`;
+    lines.push(`| Prefix Cache 命中率 (%) | ${fmtNum(prefixStats.latest, 1, '%')} | ${fmtNum(prefixStats.avg, 1, '%')} | ${fmtNum(prefixStats.max, 1, '%')} | ${fmtNum(prefixStats.min, 1, '%')} | ${activeNote} |`);
   }
   lines.push(`| 首字延迟 TTFT P50 (ms) | ${formatMs(ttft50Stats.latest)} | ${formatMs(ttft50Stats.avg)} | ${formatMs(ttft50Stats.max)} | ${formatMs(ttft50Stats.min)} | 30s 滑窗直方图插值 |`);
   lines.push(`| 首字延迟 TTFT P95 (ms) | ${formatMs(ttft95Stats.latest)} | ${formatMs(ttft95Stats.avg)} | ${formatMs(ttft95Stats.max)} | ${formatMs(ttft95Stats.min)} | 30s 滑窗直方图插值 |`);
@@ -241,7 +274,7 @@ export function formatFiveMinuteReport(
   const spec = summary?.latest?.specDecode;
   if (!isCluster && summary?.hasSpecDecode && spec?.enabled) {
     lines.push('');
-    lines.push('## 2. 投机解码诊断（近 30s 窗口）');
+    lines.push('## 2. 投机解码诊断（当前 30s 窗口）');
     lines.push('');
     lines.push(
       `- **平均接受长度**: ${spec.meanAcceptanceLength.toFixed(2)} | **总体接受率**: ${spec.acceptanceRate.toFixed(1)}% | **Draft 速率**: ${spec.draftTokensPerSec.toFixed(1)} tok/s | **Accepted 速率**: ${spec.acceptedTokensPerSec.toFixed(1)} tok/s`,
@@ -267,10 +300,10 @@ export function formatFiveMinuteReport(
   }
 
   lines.push('');
-  lines.push(`## ${isCluster || (summary?.hasSpecDecode && spec?.enabled) ? '3' : '2'}. 近 5 分钟抢占事件明细`);
+  lines.push(`## ${isCluster || (summary?.hasSpecDecode && spec?.enabled) ? '3' : '2'}. 该时段抢占事件明细`);
   lines.push('');
   if (preemptions.length === 0) {
-    lines.push('近 5 分钟内无抢占事件。');
+    lines.push('该时段内无抢占事件。');
   } else {
     const shown = preemptions.slice(-20);
     if (preemptions.length > 20) {
@@ -280,24 +313,31 @@ export function formatFiveMinuteReport(
     lines.push('| 时间 | 节点 | 新增(+Δ) | 当时 KV% | 累计抢占 |');
     lines.push('| --- | --- | ---: | ---: | ---: |');
     for (const ev of shown) {
-      lines.push(`| ${formatTimeClock(ev.ts, true)} | ${ev.nodeName} | +${Math.round(ev.delta)} | ${ev.kvCachePct.toFixed(1)}% | ${Math.round(ev.total)} |`);
+      lines.push(`| ${fmtBucketTime(ev.ts, stepCfg.includeDate)} | ${ev.nodeName} | +${Math.round(ev.delta)} | ${ev.kvCachePct.toFixed(1)}% | ${Math.round(ev.total)} |`);
     }
   }
 
   const trajSection = isCluster || (summary?.hasSpecDecode && spec?.enabled) ? '4' : '3';
-  const bucketRows = bucket15sPoints(points);
+  const bucketRows = bucketPoints(points, stepCfg.stepMs, stepCfg.includeDate);
   lines.push('');
-  lines.push(`## ${trajSection}. 近 5 分钟时序采样轨迹（15 秒聚合步长）`);
+  lines.push(`## ${trajSection}. 时序采样轨迹（${stepCfg.label}聚合步长）`);
   lines.push('');
   if (bucketRows.length === 0) {
     lines.push('暂无采样数据。');
   } else {
-    lines.push('| 时间(15s窗) | 生成tok/s | 提示词tok/s | KV%(均/峰) | 运行/排队(cap) | 缓存命中% | TTFT P50/P95 | ITL P50/P95 | 抢占+Δ |');
+    lines.push(`| 时间(${stepCfg.label}) | 生成tok/s | 提示词tok/s | KV%(均/峰) | 运行/排队(cap) | 缓存命中% | TTFT P50/P95 | ITL P50/P95 | 抢占+Δ |`);
     lines.push('| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |');
     lines.push(...bucketRows);
   }
 
   return lines.join('\n');
+}
+
+export function formatFiveMinuteReport(
+  snapshot: SnapshotResponse,
+  opts?: { appVersion?: string; mockMode?: boolean },
+): string {
+  return formatMetricsReport(snapshot, opts);
 }
 
 export async function copyTextToClipboard(text: string): Promise<void> {

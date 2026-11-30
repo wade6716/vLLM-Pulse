@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import type * as echarts from 'echarts';
 import type { MetricPoint, PreemptionEvent, TimeRange } from '../types';
-import { formatTimeClock } from '../utils/format';
+import { formatTimeAxis, formatTimeClock } from '../utils/format';
 import { EChartBox } from './EChartBox';
 import { InfoTip } from './InfoTip';
 
@@ -19,7 +19,8 @@ interface SeriesVisibility {
 }
 
 export function MainPulseChart({ points, preemptions, range }: MainPulseChartProps) {
-  const withSec = range === '1m' || range === '5m' || range === '15m';
+  const spanMs = points.length > 1 ? points[points.length - 1].ts - points[0].ts : 0;
+  const withSec = range === '1m' || range === '5m' || range === '15m' || (range === 'custom' && spanMs <= 20 * 60_000);
   const [visible, setVisible] = useState<SeriesVisibility>({
     gen: true,
     prompt: true,
@@ -249,7 +250,7 @@ export function MainPulseChart({ points, preemptions, range }: MainPulseChartPro
         axisLabel: {
           color: 'rgba(235, 235, 245, 0.38)',
           fontSize: 10,
-          formatter: (val: number) => formatTimeClock(val, withSec),
+          formatter: (val: number) => formatTimeAxis(val, spanMs),
         },
         splitLine: { show: false },
       },
@@ -281,7 +282,7 @@ export function MainPulseChart({ points, preemptions, range }: MainPulseChartPro
       ],
       series: seriesList,
     };
-  }, [points, preemptions, withSec, visible]);
+  }, [points, preemptions, withSec, spanMs, visible]);
 
   const toggles: Array<{
     key: keyof SeriesVisibility;

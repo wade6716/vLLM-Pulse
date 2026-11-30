@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/wade6716/vllm-pulse/internal/config"
 	"github.com/wade6716/vllm-pulse/internal/promparse"
@@ -31,7 +32,8 @@ type NodeEngine struct {
 	cfg     config.NodeConfig
 	dynamic bool
 
-	ring *DualRingBuffer
+	ring        *DualRingBuffer
+	persistence Persistence
 
 	counters          map[counterKey]counterState
 	status            string
@@ -51,10 +53,16 @@ type NodeEngine struct {
 
 // NewNodeEngine initializes a NodeEngine for the given node configuration.
 func NewNodeEngine(cfg config.NodeConfig, retentionHours int, dynamic bool) *NodeEngine {
+	return NewNodeEngineWithConfig(cfg, time.Duration(retentionHours)*time.Hour, time.Second, dynamic, nil)
+}
+
+// NewNodeEngineWithConfig initializes a NodeEngine with exact retention, scrape interval, and optional persistence.
+func NewNodeEngineWithConfig(cfg config.NodeConfig, retention time.Duration, interval time.Duration, dynamic bool, persistence Persistence) *NodeEngine {
 	return &NodeEngine{
 		cfg:            cfg,
 		dynamic:        dynamic,
-		ring:           NewDualRingBuffer(retentionHours),
+		ring:           NewDualRingBufferWithInterval(retention, interval),
+		persistence:    persistence,
 		counters:       make(map[counterKey]counterState, 64),
 		status:         "OFFLINE",
 		lastAlertLevel: "normal",
@@ -388,9 +396,83 @@ func (e *NodeEngine) Ingest(timestampMs int64, samples []promparse.Sample, scrap
 	e.lastAlertLevel, e.lastAlertReasons = classifyAlert("ONLINE", curTick.Point)
 
 	// Append directly under e.mu while locking ring.
-	e.ring.AppendTick(curTick, preemptEvent)
+	completedMin := e.ring.AppendTick(curTick, preemptEvent)
+	if e.persistence != nil {
+		if completedMin != nil {
+			_ = e.persistence.AppendMinutePoint(e.cfg.ID, *completedMin)
+		}
+		if preemptEvent != nil {
+			_ = e.persistence.AppendPreemption(e.cfg.ID, *preemptEvent)
+		}
+	}
 
 	return curTick.Point, preemptEvent
+}
+
+// ExportState returns a snapshot of the node's recent high-freq points and cumulative counters for persistence.
+func (e *NodeEngine) ExportState(cutoffMs int64) NodePersistedState {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+
+	var recent []MetricPoint
+	for _, pt := range e.ring.HighFreqPoints() {
+		if pt.TimestampMs >= cutoffMs {
+			recent = append(recent, pt)
+		}
+	}
+
+	return NodePersistedState{
+		ID:                e.cfg.ID,
+		ModelName:         e.modelName,
+		HasSpecDecode:     e.hasSpecDecode,
+		TotalGenTokens:    e.totalGenTokens,
+		TotalPromptTokens: e.totalPromptTokens,
+		TotalPreemptions:  e.totalPreemptions,
+		LastPreemptionTs:  e.lastPreemptionTs,
+		UptimeSec:         e.uptimeSec,
+		HighFreqPoints:    recent,
+	}
+}
+
+// FlushCurrentMinute persists any in-progress minute bucket on graceful shutdown.
+func (e *NodeEngine) FlushCurrentMinute() {
+	e.mu.RLock()
+	p := e.persistence
+	id := e.cfg.ID
+	ring := e.ring
+	e.mu.RUnlock()
+
+	if p == nil {
+		return
+	}
+	if pt := ring.CurrentMinuteSnapshot(); pt != nil {
+		_ = p.AppendMinutePoint(id, *pt)
+	}
+}
+
+// Hydrate restores persisted metadata, high-frequency points, minute history, and preemption events.
+func (e *NodeEngine) Hydrate(st *NodePersistedState, highCutoffMs int64, lowPts []MetricPoint, preemptions []PreemptionEvent) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	var validHigh []MetricPoint
+	if st != nil {
+		if st.ModelName != "" {
+			e.modelName = st.ModelName
+		}
+		e.hasSpecDecode = st.HasSpecDecode
+		e.totalGenTokens = st.TotalGenTokens
+		e.totalPromptTokens = st.TotalPromptTokens
+		e.totalPreemptions = st.TotalPreemptions
+		e.lastPreemptionTs = st.LastPreemptionTs
+		e.uptimeSec = st.UptimeSec
+		for _, pt := range st.HighFreqPoints {
+			if pt.TimestampMs >= highCutoffMs {
+				validHigh = append(validHigh, pt)
+			}
+		}
+	}
+	e.ring.Hydrate(validHigh, lowPts, preemptions)
 }
 
 // MarkOffline records a failed scrape attempt without blocking other nodes.
@@ -592,20 +674,35 @@ func classifyAlert(status string, pt MetricPoint) (string, []string) {
 // Registry coordinates all monitored NodeEngines and provides cluster-wide snapshots.
 type Registry struct {
 	mu             sync.RWMutex
-	retentionHours int
+	retention      time.Duration
+	scrapeInterval time.Duration
+	persistence    Persistence
 	engines        map[string]*NodeEngine
 	order          []string
 }
 
 // NewRegistry creates a Registry initialized with the configured nodes.
 func NewRegistry(nodes []config.NodeConfig, retentionHours int) *Registry {
+	return NewRegistryWithConfig(nodes, time.Duration(retentionHours)*time.Hour, time.Second, nil)
+}
+
+// NewRegistryWithConfig creates a Registry with exact retention, scrape interval, and optional persistence.
+func NewRegistryWithConfig(nodes []config.NodeConfig, retention time.Duration, interval time.Duration, persistence Persistence) *Registry {
+	if retention <= 0 {
+		retention = config.DefaultRetention
+	}
+	if interval <= 0 {
+		interval = time.Second
+	}
 	reg := &Registry{
-		retentionHours: retentionHours,
+		retention:      retention,
+		scrapeInterval: interval,
+		persistence:    persistence,
 		engines:        make(map[string]*NodeEngine, len(nodes)),
 		order:          make([]string, 0, len(nodes)),
 	}
 	for _, n := range nodes {
-		reg.engines[n.ID] = NewNodeEngine(n, retentionHours, false)
+		reg.engines[n.ID] = NewNodeEngineWithConfig(n, retention, interval, false, persistence)
 		reg.order = append(reg.order, n.ID)
 	}
 	return reg
@@ -619,10 +716,48 @@ func (r *Registry) AddNode(cfg config.NodeConfig, dynamic bool) (*NodeEngine, er
 	if _, exists := r.engines[cfg.ID]; exists {
 		return nil, fmt.Errorf("node %q already exists", cfg.ID)
 	}
-	eng := NewNodeEngine(cfg, r.retentionHours, dynamic)
+	eng := NewNodeEngineWithConfig(cfg, r.retention, r.scrapeInterval, dynamic, r.persistence)
 	r.engines[cfg.ID] = eng
 	r.order = append(r.order, cfg.ID)
 	return eng, nil
+}
+
+// ExportStates returns per-node persisted state (including recent 15m points) and dynamic node configs.
+func (r *Registry) ExportStates(highCutoffMs int64) (map[string]NodePersistedState, []config.NodeConfig) {
+	r.mu.RLock()
+	engines := make([]*NodeEngine, 0, len(r.order))
+	for _, id := range r.order {
+		if e, ok := r.engines[id]; ok {
+			engines = append(engines, e)
+		}
+	}
+	r.mu.RUnlock()
+
+	states := make(map[string]NodePersistedState, len(engines))
+	var dyn []config.NodeConfig
+	for _, e := range engines {
+		states[e.cfg.ID] = e.ExportState(highCutoffMs)
+		if e.dynamic {
+			dyn = append(dyn, e.cfg)
+		}
+	}
+	return states, dyn
+}
+
+// FlushAll persists any in-progress minute buckets across all registered nodes.
+func (r *Registry) FlushAll() {
+	r.mu.RLock()
+	engines := make([]*NodeEngine, 0, len(r.order))
+	for _, id := range r.order {
+		if e, ok := r.engines[id]; ok {
+			engines = append(engines, e)
+		}
+	}
+	r.mu.RUnlock()
+
+	for _, e := range engines {
+		e.FlushCurrentMinute()
+	}
 }
 
 // RemoveNode removes a dynamically added node engine.
@@ -812,6 +947,8 @@ func parseTimeRange(rangeStr string) (canonical string, useLowFreq bool, windowM
 		return "6h", true, 6 * 60 * 60 * 1000
 	case "24h":
 		return "24h", true, 24 * 60 * 60 * 1000
+	case "7d":
+		return "7d", true, 7 * 24 * 60 * 60 * 1000
 	default:
 		return "15m", false, 15 * 60 * 1000
 	}
@@ -832,6 +969,187 @@ func slicePointsByWindow(pts []MetricPoint, windowMs int64) []MetricPoint {
 	return pts[start:]
 }
 
+func filterPointsRange(pts []MetricPoint, fromMs, toMs int64) []MetricPoint {
+	out := make([]MetricPoint, 0, len(pts))
+	for _, p := range pts {
+		if p.TimestampMs >= fromMs && p.TimestampMs <= toMs {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func mergeSortedPoints(a, b []MetricPoint) []MetricPoint {
+	byTs := make(map[int64]MetricPoint, len(a)+len(b))
+	for _, p := range a {
+		byTs[p.TimestampMs] = p
+	}
+	for _, p := range b {
+		byTs[p.TimestampMs] = p
+	}
+	out := make([]MetricPoint, 0, len(byTs))
+	for _, p := range byTs {
+		out = append(out, p)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].TimestampMs < out[j].TimestampMs })
+	return out
+}
+
+func mergeSortedPreemptions(a, b []PreemptionEvent) []PreemptionEvent {
+	seen := make(map[string]struct{}, len(a)+len(b))
+	out := make([]PreemptionEvent, 0, len(a)+len(b))
+	add := func(ev PreemptionEvent) {
+		k := fmt.Sprintf("%s-%d", ev.NodeID, ev.TimestampMs)
+		if _, ok := seen[k]; !ok {
+			seen[k] = struct{}{}
+			out = append(out, ev)
+		}
+	}
+	for _, ev := range a {
+		add(ev)
+	}
+	for _, ev := range b {
+		add(ev)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].TimestampMs < out[j].TimestampMs })
+	return out
+}
+
+func downsamplePoints(pts []MetricPoint, maxPts int) []MetricPoint {
+	if maxPts <= 0 || len(pts) <= maxPts {
+		return pts
+	}
+	step := (len(pts) + maxPts - 1) / maxPts
+	out := make([]MetricPoint, 0, maxPts)
+	for i := 0; i < len(pts); i += step {
+		end := i + step
+		if end > len(pts) {
+			end = len(pts)
+		}
+		chunk := pts[i:end]
+		n := float64(len(chunk))
+		var (
+			sumGen, sumPrompt, sumRun, sumWait, sumCap, sumDef float64
+			sumKV, maxKV, sumDeltaPre                          float64
+			hasReason                                          bool
+			preSum, preCnt                                     float64
+			t50Sum, t50Cnt, t95Sum, t95Cnt                     float64
+			i50Sum, i50Cnt, i95Sum, i95Cnt                     float64
+		)
+		for _, p := range chunk {
+			sumGen += p.GenTokPerSec
+			sumPrompt += p.PromptTokPerSec
+			sumRun += p.Running
+			sumWait += p.Waiting
+			sumCap += p.WaitingCapacity
+			sumDef += p.WaitingDeferred
+			if p.HasWaitingByReason {
+				hasReason = true
+			}
+			sumKV += p.KvCachePct
+			if p.MaxKvCachePct > maxKV {
+				maxKV = p.MaxKvCachePct
+			}
+			if p.KvCachePct > maxKV {
+				maxKV = p.KvCachePct
+			}
+			sumDeltaPre += p.DeltaPreemptions
+			if !p.PrefixCacheIdle && p.PrefixCacheHitRate != nil {
+				preSum += *p.PrefixCacheHitRate
+				preCnt++
+			}
+			if p.TtftP50Ms != nil {
+				t50Sum += *p.TtftP50Ms
+				t50Cnt++
+			}
+			if p.TtftP95Ms != nil {
+				t95Sum += *p.TtftP95Ms
+				t95Cnt++
+			}
+			if p.ItlP50Ms != nil {
+				i50Sum += *p.ItlP50Ms
+				i50Cnt++
+			}
+			if p.ItlP95Ms != nil {
+				i95Sum += *p.ItlP95Ms
+				i95Cnt++
+			}
+		}
+		last := chunk[len(chunk)-1]
+		pt := MetricPoint{
+			TimestampMs:        last.TimestampMs,
+			GenTokPerSec:       round2(sumGen / n),
+			PromptTokPerSec:    round2(sumPrompt / n),
+			Running:            round2(sumRun / n),
+			Waiting:            round2(sumWait / n),
+			WaitingCapacity:    round2(sumCap / n),
+			WaitingDeferred:    round2(sumDef / n),
+			HasWaitingByReason: hasReason,
+			KvCachePct:         round2(sumKV / n),
+			MaxKvCachePct:      round2(maxKV),
+			DeltaPreemptions:   sumDeltaPre,
+			TotalPreemptions:   last.TotalPreemptions,
+		}
+		if preCnt > 0 {
+			v := round2(preSum / preCnt)
+			pt.PrefixCacheHitRate = &v
+		} else {
+			pt.PrefixCacheIdle = true
+		}
+		if t50Cnt > 0 {
+			v := round2(t50Sum / t50Cnt)
+			pt.TtftP50Ms = &v
+		}
+		if t95Cnt > 0 {
+			v := round2(t95Sum / t95Cnt)
+			pt.TtftP95Ms = &v
+		}
+		if i50Cnt > 0 {
+			v := round2(i50Sum / i50Cnt)
+			pt.ItlP50Ms = &v
+		}
+		if i95Cnt > 0 {
+			v := round2(i95Sum / i95Cnt)
+			pt.ItlP95Ms = &v
+		}
+		out = append(out, pt)
+	}
+	return out
+}
+
+func (r *Registry) nodePointsInRange(eng *NodeEngine, useLowFreq bool, fromMs, toMs int64) ([]MetricPoint, []PreemptionEvent) {
+	if !useLowFreq {
+		hi := eng.ring.HighFreqPoints()
+		pts := filterPointsRange(hi, fromMs, toMs)
+		if len(pts) > 0 || r.persistence == nil {
+			evs := filterPreemptionsRange(eng.ring.PreemptionsSince(fromMs), fromMs, toMs)
+			return pts, evs
+		}
+	}
+
+	low := filterPointsRange(eng.ring.LowFreqPoints(), fromMs, toMs)
+	evs := filterPreemptionsRange(eng.ring.PreemptionsSince(fromMs), fromMs, toMs)
+	if r.persistence != nil {
+		if diskPts, err := r.persistence.ReadHistory(eng.cfg.ID, fromMs, toMs); err == nil && len(diskPts) > 0 {
+			low = mergeSortedPoints(diskPts, low)
+		}
+		if diskEvs, err := r.persistence.ReadPreemptions(eng.cfg.ID, fromMs, toMs); err == nil && len(diskEvs) > 0 {
+			evs = mergeSortedPreemptions(diskEvs, evs)
+		}
+	}
+	return low, evs
+}
+
+func filterPreemptionsRange(evs []PreemptionEvent, fromMs, toMs int64) []PreemptionEvent {
+	out := make([]PreemptionEvent, 0, len(evs))
+	for _, ev := range evs {
+		if ev.TimestampMs >= fromMs && ev.TimestampMs <= toMs {
+			out = append(out, ev)
+		}
+	}
+	return out
+}
+
 // Snapshot returns historical points and preemption events for a specific node ID or "all".
 func (r *Registry) Snapshot(nodeID, rangeStr string) (SnapshotResponse, bool) {
 	canonicalRange, useLowFreq, windowMs := parseTimeRange(rangeStr)
@@ -847,18 +1165,28 @@ func (r *Registry) Snapshot(nodeID, rangeStr string) (SnapshotResponse, bool) {
 	}
 
 	var pts []MetricPoint
-	if useLowFreq {
-		pts = eng.ring.LowFreqPoints()
+	var preemptions []PreemptionEvent
+	if !useLowFreq {
+		pts = slicePointsByWindow(eng.ring.HighFreqPoints(), windowMs)
+		var minTs int64
+		if len(pts) > 0 {
+			minTs = pts[0].TimestampMs
+		}
+		preemptions = eng.ring.PreemptionsSince(minTs)
 	} else {
-		pts = eng.ring.HighFreqPoints()
+		low := eng.ring.LowFreqPoints()
+		endMs := time.Now().UnixMilli()
+		if len(low) > 0 && (r.persistence == nil || low[len(low)-1].TimestampMs > endMs) {
+			endMs = low[len(low)-1].TimestampMs
+		}
+		fromMs := endMs - windowMs
+		pts, preemptions = r.nodePointsInRange(eng, true, fromMs, endMs)
+		pts = slicePointsByWindow(pts, windowMs)
+		if len(pts) > 0 {
+			preemptions = filterPreemptionsRange(preemptions, pts[0].TimestampMs, endMs)
+		}
+		pts = downsamplePoints(pts, 720)
 	}
-	pts = slicePointsByWindow(pts, windowMs)
-
-	var minTs int64
-	if len(pts) > 0 {
-		minTs = pts[0].TimestampMs
-	}
-	preemptions := eng.ring.PreemptionsSince(minTs)
 
 	return SnapshotResponse{
 		NodeID:      nodeID,
@@ -870,7 +1198,89 @@ func (r *Registry) Snapshot(nodeID, rangeStr string) (SnapshotResponse, bool) {
 	}, true
 }
 
+// SnapshotCustomRange queries historical metrics and preemption events within an explicit [fromMs, toMs] window.
+func (r *Registry) SnapshotCustomRange(nodeID string, fromMs, toMs int64) (SnapshotResponse, bool) {
+	if toMs < fromMs {
+		fromMs, toMs = toMs, fromMs
+	}
+	spanMs := toMs - fromMs
+	useLowFreq := spanMs > 15*60*1000
+	summaries := r.ListSummaries()
+
+	if nodeID == "" || nodeID == "all" {
+		bucketMs := int64(1000)
+		switch {
+		case spanMs <= 15*60*1000:
+			bucketMs = 1000
+		case spanMs <= 24*60*60*1000:
+			bucketMs = 60_000
+		case spanMs <= 3*24*60*60*1000:
+			bucketMs = 5 * 60_000
+		default:
+			bucketMs = 10 * 60_000
+		}
+		resp := r.clusterSnapshotRange("custom", useLowFreq, bucketMs, fromMs, toMs, summaries)
+		resp.FromMs = fromMs
+		resp.ToMs = toMs
+		return resp, true
+	}
+
+	eng, ok := r.Get(nodeID)
+	if !ok {
+		return SnapshotResponse{}, false
+	}
+
+	pts, preemptions := r.nodePointsInRange(eng, useLowFreq, fromMs, toMs)
+	pts = downsamplePoints(pts, 720)
+
+	return SnapshotResponse{
+		NodeID:      nodeID,
+		Range:       "custom",
+		FromMs:      fromMs,
+		ToMs:        toMs,
+		Summary:     eng.Summary(),
+		Points:      pts,
+		Preemptions: preemptions,
+		Nodes:       summaries,
+	}, true
+}
+
 func (r *Registry) clusterSnapshot(rangeStr string, useLowFreq bool, windowMs int64, summaries []NodeSummary) SnapshotResponse {
+	bucketMs := int64(1000)
+	if useLowFreq {
+		if windowMs > 24*60*60*1000 {
+			bucketMs = 10 * 60_000
+		} else {
+			bucketMs = 60_000
+		}
+	}
+
+	nowMs := time.Now().UnixMilli()
+	fromMs := nowMs - windowMs
+	toMs := nowMs + 60_000
+	if !useLowFreq {
+		// In unit tests with synthetic timestamps, allow arbitrary timestamps when no persistence is attached
+		if r.persistence == nil {
+			fromMs = 0
+			toMs = math.MaxInt64
+		}
+	} else if r.persistence == nil {
+		fromMs = 0
+		toMs = math.MaxInt64
+	}
+
+	resp := r.clusterSnapshotRange(rangeStr, useLowFreq, bucketMs, fromMs, toMs, summaries)
+	if fromMs == 0 {
+		resp.Points = slicePointsByWindow(resp.Points, windowMs)
+		if len(resp.Points) > 0 {
+			resp.Preemptions = filterPreemptionsRange(resp.Preemptions, resp.Points[0].TimestampMs, math.MaxInt64)
+		}
+	}
+	resp.Points = downsamplePoints(resp.Points, 720)
+	return resp
+}
+
+func (r *Registry) clusterSnapshotRange(rangeStr string, useLowFreq bool, bucketMs int64, fromMs, toMs int64, summaries []NodeSummary) SnapshotResponse {
 	r.mu.RLock()
 	engines := make([]*NodeEngine, 0, len(r.order))
 	for _, id := range r.order {
@@ -879,11 +1289,6 @@ func (r *Registry) clusterSnapshot(rangeStr string, useLowFreq bool, windowMs in
 		}
 	}
 	r.mu.RUnlock()
-
-	bucketMs := int64(1000)
-	if useLowFreq {
-		bucketMs = 60000
-	}
 
 	type bucketAccum struct {
 		ts              int64
@@ -912,14 +1317,11 @@ func (r *Registry) clusterSnapshot(rangeStr string, useLowFreq bool, windowMs in
 	}
 
 	buckets := make(map[int64]*bucketAccum)
+	var allPreemptions []PreemptionEvent
 
 	for _, e := range engines {
-		var pts []MetricPoint
-		if useLowFreq {
-			pts = e.ring.LowFreqPoints()
-		} else {
-			pts = e.ring.HighFreqPoints()
-		}
+		pts, evs := r.nodePointsInRange(e, useLowFreq, fromMs, toMs)
+		allPreemptions = mergeSortedPreemptions(allPreemptions, evs)
 		for _, p := range pts {
 			bTs := (p.TimestampMs / bucketMs) * bucketMs
 			acc := buckets[bTs]
@@ -1013,20 +1415,6 @@ func (r *Registry) clusterSnapshot(rangeStr string, useLowFreq bool, windowMs in
 		}
 		points = append(points, pt)
 	}
-
-	points = slicePointsByWindow(points, windowMs)
-	var minTs int64
-	if len(points) > 0 {
-		minTs = points[0].TimestampMs
-	}
-
-	var allPreemptions []PreemptionEvent
-	for _, e := range engines {
-		allPreemptions = append(allPreemptions, e.ring.PreemptionsSince(minTs)...)
-	}
-	sort.Slice(allPreemptions, func(i, j int) bool {
-		return allPreemptions[i].TimestampMs < allPreemptions[j].TimestampMs
-	})
 
 	return SnapshotResponse{
 		NodeID:      "all",

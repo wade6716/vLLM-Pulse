@@ -9,12 +9,24 @@ services:
     restart: unless-stopped
     ports:
       - "8080:8080"
-    # Quickstart in built-in mock mode (no GPU required):
+    environment:
+      # 监测频率与超时
+      - VLLM_PULSE_SCRAPE_INTERVAL=1s
+      - VLLM_PULSE_SCRAPE_TIMEOUT=2s
+      # 历史持久化目录、最长保存周期（默认 1d，最长支持 7d）及自动清理策略
+      - VLLM_PULSE_DATA_DIR=/data
+      - VLLM_PULSE_RETENTION=1d
+      - VLLM_PULSE_CLEANUP_INTERVAL=1h
+      - VLLM_PULSE_MAX_DISK_MB=512
+    volumes:
+      # 重建或升级容器时保留历史指标数据
+      - vllm-pulse-data:/data
+      # 生产多节点配置挂载示例（取消下行注释并修改 command）
+      # - ./configs/config.example.yaml:/etc/vllm-pulse/config.yaml:ro
+    # 快速演示模式（无需 GPU）：
     command: ["--mock", "--port", "8080"]
-
-    # Production multi-node example (uncomment volume & command below):
-    # environment:
-    #   - VLLM_API_KEY=${VLLM_API_KEY}
-    # volumes:
-    #   - ./configs/config.example.yaml:/etc/vllm-pulse/config.yaml:ro
+    # 生产配置启动命令：
     # command: ["--config", "/etc/vllm-pulse/config.yaml", "--port", "8080"]
+
+volumes:
+  vllm-pulse-data:

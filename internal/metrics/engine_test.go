@@ -4,6 +4,7 @@ import (
 	"math"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wade6716/vllm-pulse/internal/config"
 	"github.com/wade6716/vllm-pulse/internal/promparse"
@@ -250,5 +251,78 @@ func TestSnapshotTimeRangeSlicing(t *testing.T) {
 	snap24h, _ := reg.Snapshot("n1", "24h")
 	if snap24h.Range != "24h" || len(snap24h.Points) < 10 {
 		t.Fatalf("expected 24h low-freq range >= 10 minute buckets, got range=%s len=%d", snap24h.Range, len(snap24h.Points))
+	}
+
+	snap7d, _ := reg.Snapshot("n1", "7d")
+	if snap7d.Range != "7d" || len(snap7d.Points) < 10 {
+		t.Fatalf("expected 7d range >= 10 points, got range=%s len=%d", snap7d.Range, len(snap7d.Points))
+	}
+
+	customSnap, ok := reg.SnapshotCustomRange("n1", baseTs+60*1000, baseTs+180*1000)
+	if !ok || customSnap.Range != "custom" || len(customSnap.Points) == 0 {
+		t.Fatalf("expected custom range points, got ok=%v len=%d", ok, len(customSnap.Points))
+	}
+	if len(customSnap.Preemptions) != 1 {
+		t.Fatalf("expected 1 preemption inside [60s, 180s] custom window, got %d", len(customSnap.Preemptions))
+	}
+}
+
+type mockPersistence struct {
+	hist map[string][]MetricPoint
+	evs  map[string][]PreemptionEvent
+}
+
+func (m *mockPersistence) AppendMinutePoint(nodeID string, pt MetricPoint) error {
+	m.hist[nodeID] = append(m.hist[nodeID], pt)
+	return nil
+}
+
+func (m *mockPersistence) AppendPreemption(nodeID string, ev PreemptionEvent) error {
+	m.evs[nodeID] = append(m.evs[nodeID], ev)
+	return nil
+}
+
+func (m *mockPersistence) ReadHistory(nodeID string, fromMs, toMs int64) ([]MetricPoint, error) {
+	return filterPointsRange(m.hist[nodeID], fromMs, toMs), nil
+}
+
+func (m *mockPersistence) ReadPreemptions(nodeID string, fromMs, toMs int64) ([]PreemptionEvent, error) {
+	return filterPreemptionsRange(m.evs[nodeID], fromMs, toMs), nil
+}
+
+func TestHydrateAndCustomRangeFromPersistence(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Minute)
+	oldTs := now.Add(-48 * time.Hour).UnixMilli()
+	recentTs := now.Add(-2 * time.Minute).UnixMilli()
+
+	mp := &mockPersistence{
+		hist: map[string][]MetricPoint{
+			"n1": {
+				{TimestampMs: oldTs, GenTokPerSec: 120, KvCachePct: 35},
+			},
+		},
+		evs: map[string][]PreemptionEvent{
+			"n1": {
+				{TimestampMs: oldTs, NodeID: "n1", NodeName: "n1", Delta: 3, Total: 10, KvCachePct: 88},
+			},
+		},
+	}
+
+	reg := NewRegistryWithConfig([]config.NodeConfig{{ID: "n1", Name: "n1", URL: "http://n1/metrics"}}, 7*24*time.Hour, 5*time.Second, mp)
+	eng, _ := reg.Get("n1")
+	eng.Hydrate(&NodePersistedState{
+		ID:             "n1",
+		ModelName:      "Qwen3-27B",
+		HighFreqPoints: []MetricPoint{{TimestampMs: recentTs, GenTokPerSec: 250, KvCachePct: 45}},
+	}, now.Add(-15*time.Minute).UnixMilli(), mp.hist["n1"], mp.evs["n1"])
+
+	snap7d, ok := reg.Snapshot("n1", "7d")
+	if !ok || len(snap7d.Points) == 0 {
+		t.Fatalf("expected hydrated 7d points, got ok=%v len=%d", ok, len(snap7d.Points))
+	}
+
+	custom, ok := reg.SnapshotCustomRange("all", oldTs-60000, oldTs+60000)
+	if !ok || len(custom.Points) != 1 || len(custom.Preemptions) != 1 {
+		t.Fatalf("expected persisted custom range data across restart, got pts=%d evs=%d", len(custom.Points), len(custom.Preemptions))
 	}
 }

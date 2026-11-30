@@ -64,11 +64,33 @@ export interface NodeSummary {
   latest: MetricPoint | null;
 }
 
-export type TimeRange = '1m' | '5m' | '15m' | '1h' | '6h' | '24h';
+export type TimeRange = '1m' | '5m' | '15m' | '1h' | '6h' | '24h' | '7d' | 'custom';
+
+export interface CustomTimeRange {
+  fromMs: number;
+  toMs: number;
+}
+
+export interface StorageStats {
+  enabled: boolean;
+  dir?: string;
+  retentionSec: number;
+  cleanupIntervalSec: number;
+  maxDiskMB: number;
+  diskUsageBytes: number;
+}
+
+export interface RuntimeInfo {
+  scrapeIntervalMs: number;
+  retentionSec: number;
+  storage: StorageStats;
+}
 
 export interface SnapshotResponse {
   nodeId: string;
   range: TimeRange;
+  fromMs?: number;
+  toMs?: number;
   summary: NodeSummary;
   points: MetricPoint[];
   preemptions: PreemptionEvent[];

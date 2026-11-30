@@ -4,6 +4,7 @@ import (
 	"math"
 	"sort"
 	"sync"
+	"time"
 )
 
 const (
@@ -178,21 +179,44 @@ type DualRingBuffer struct {
 
 // NewDualRingBuffer creates a DualRingBuffer with 900 1s slots and retentionHours*60 1m slots.
 func NewDualRingBuffer(retentionHours int) *DualRingBuffer {
-	if retentionHours < 6 {
-		retentionHours = 6
+	if retentionHours < 1 {
+		retentionHours = 1
 	} else if retentionHours > 24 {
 		retentionHours = 24
 	}
+	return NewDualRingBufferWithInterval(time.Duration(retentionHours)*time.Hour, time.Second)
+}
+
+// NewDualRingBufferWithInterval sizes the high-frequency ring from scrape interval (15m window)
+// and caps the in-memory 1m ring to at most 24h (1440 points).
+func NewDualRingBufferWithInterval(retention time.Duration, interval time.Duration) *DualRingBuffer {
+	if interval <= 0 {
+		interval = time.Second
+	}
+	hiCap := int((15 * time.Minute) / interval)
+	if hiCap < 300 {
+		hiCap = 300
+	} else if hiCap > 4500 {
+		hiCap = 4500
+	}
+
+	loCap := int(retention / time.Minute)
+	if loCap < 60 {
+		loCap = 60
+	} else if loCap > 1440 {
+		loCap = 1440
+	}
+
 	return &DualRingBuffer{
-		high:        newTickRing(HighFreqCapacity),
-		low:         newPointRing(retentionHours * 60),
+		high:        newTickRing(hiCap),
+		low:         newPointRing(loCap),
 		preemptions: newPreemptionRing(PreemptionCapacity),
 	}
 }
 
 // AppendTick pushes a 1s tick, rolls completed minute buckets into the 1m ring,
-// and records any preemption event.
-func (b *DualRingBuffer) AppendTick(t rawTick, ev *PreemptionEvent) {
+// records any preemption event, and returns the completed 1m point if a minute boundary rolled.
+func (b *DualRingBuffer) AppendTick(t rawTick, ev *PreemptionEvent) *MetricPoint {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
@@ -201,6 +225,7 @@ func (b *DualRingBuffer) AppendTick(t rawTick, ev *PreemptionEvent) {
 		b.preemptions.push(*ev)
 	}
 
+	var completed *MetricPoint
 	minBucket := t.Point.TimestampMs / 60000
 	if b.currentMinBucket == 0 {
 		b.currentMinBucket = minBucket
@@ -208,10 +233,39 @@ func (b *DualRingBuffer) AppendTick(t rawTick, ev *PreemptionEvent) {
 	if minBucket != b.currentMinBucket && len(b.pendingMinTicks) > 0 {
 		agg := aggregateMinuteTicks(b.currentMinBucket*60000, b.pendingMinTicks)
 		b.low.push(agg)
+		completed = &agg
 		b.pendingMinTicks = b.pendingMinTicks[:0]
 		b.currentMinBucket = minBucket
 	}
 	b.pendingMinTicks = append(b.pendingMinTicks, t)
+	return completed
+}
+
+// CurrentMinuteSnapshot returns the aggregated in-progress minute bucket for graceful shutdown flush.
+func (b *DualRingBuffer) CurrentMinuteSnapshot() *MetricPoint {
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	if len(b.pendingMinTicks) == 0 {
+		return nil
+	}
+	agg := aggregateMinuteTicks(b.currentMinBucket*60000, b.pendingMinTicks)
+	return &agg
+}
+
+// Hydrate populates the ring buffers from persisted state on startup.
+func (b *DualRingBuffer) Hydrate(highPts []MetricPoint, lowPts []MetricPoint, preemptions []PreemptionEvent) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+
+	for _, pt := range highPts {
+		b.high.push(rawTick{Point: pt, DurationSec: 1})
+	}
+	for _, pt := range lowPts {
+		b.low.push(pt)
+	}
+	for _, ev := range preemptions {
+		b.preemptions.push(ev)
+	}
 }
 
 // HighFreqPoints returns all 1s points currently in the 15m ring.

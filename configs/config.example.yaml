@@ -4,11 +4,21 @@ server:
   port: 8080
 
 scrape:
+  # 监测采集频率（最低 200ms，如 1s / 2s / 5s）
   interval: 1s
   timeout: 2s
 
-# Downsampled 1-minute ring buffer retention in hours (6..24)
-retention_hours: 24
+storage:
+  # 本地持久化目录（留空则纯内存运行；Docker 镜像默认通过 VLLM_PULSE_DATA_DIR=/data 启用）
+  dir: ""
+  # 最长历史保存周期（默认 1d，范围 1h ~ 7d）
+  retention: 1d
+  # 过期分片自动清理巡检周期
+  cleanup_interval: 1h
+  # 内存状态快照落盘周期（优雅停机时也会强制落盘）
+  flush_interval: 30s
+  # 历史数据目录磁盘上限（MB；0 表示不限制，默认 512）
+  max_disk_mb: 512
 
 nodes:
   - id: qwen3-a100

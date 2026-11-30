@@ -1,7 +1,20 @@
-import { Activity, Check, Clock, Copy, Loader2, Maximize2, Minimize2, Plus, ShieldAlert, Tv } from 'lucide-react';
+import {
+  Activity,
+  Calendar,
+  Check,
+  Clock,
+  Copy,
+  Loader2,
+  Maximize2,
+  Minimize2,
+  Plus,
+  ShieldAlert,
+  Tv,
+  X,
+} from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import type { NodeSummary, TimeRange } from '../types';
-import { formatModelDisplay, formatUptime } from '../utils/format';
+import type { CustomTimeRange, NodeSummary, RuntimeInfo, TimeRange } from '../types';
+import { formatBytes, formatModelDisplay, formatRetentionLabel, formatUptime } from '../utils/format';
 import { InfoTip } from './InfoTip';
 
 interface TopBarProps {
@@ -10,7 +23,10 @@ interface TopBarProps {
   onSelectNode: (id: string) => void;
   summary: NodeSummary | null;
   range: TimeRange;
+  customRange: CustomTimeRange | null;
   onSelectRange: (r: TimeRange) => void;
+  onClearCustomRange: () => void;
+  onOpenHistoryModal: () => void;
   tvRotate: boolean;
   onToggleTvRotate: () => void;
   lockedByAlert: boolean;
@@ -18,20 +34,22 @@ interface TopBarProps {
   mockMode: boolean;
   appVersion: string;
   appCommit: string;
+  runtimeInfo: RuntimeInfo | null;
   sseConnected: boolean;
   isFullscreen: boolean;
   onToggleFullscreen: () => void;
   onOpenAddNode: () => void;
-  onCopy5mMetrics: () => Promise<void>;
+  onCopyMetrics: () => Promise<void>;
 }
 
-const TIME_RANGES: ReadonlyArray<{ id: TimeRange; label: string }> = [
+const TIME_RANGES: ReadonlyArray<{ id: Exclude<TimeRange, 'custom'>; label: string }> = [
   { id: '1m', label: '1分' },
   { id: '5m', label: '5分' },
   { id: '15m', label: '15分' },
   { id: '1h', label: '1时' },
   { id: '6h', label: '6时' },
   { id: '24h', label: '24时' },
+  { id: '7d', label: '7天' },
 ];
 
 export function TopBar({
@@ -40,7 +58,10 @@ export function TopBar({
   onSelectNode,
   summary,
   range,
+  customRange,
   onSelectRange,
+  onClearCustomRange,
+  onOpenHistoryModal,
   tvRotate,
   onToggleTvRotate,
   lockedByAlert,
@@ -48,11 +69,12 @@ export function TopBar({
   mockMode,
   appVersion,
   appCommit,
+  runtimeInfo,
   sseConnected,
   isFullscreen,
   onToggleFullscreen,
   onOpenAddNode,
-  onCopy5mMetrics,
+  onCopyMetrics,
 }: TopBarProps) {
   const isOnline = summary?.status === 'ONLINE' && sseConnected;
   const scrapeMs = summary?.scrapeDurationMs ?? 0;
@@ -74,7 +96,7 @@ export function TopBar({
       window.clearTimeout(copyTimerRef.current);
     }
     try {
-      await onCopy5mMetrics();
+      await onCopyMetrics();
       setCopyState('copied');
     } catch {
       setCopyState('error');
@@ -84,10 +106,19 @@ export function TopBar({
     }, 2200);
   };
 
+  const isCustom = range === 'custom' && customRange !== null;
+  const scrapeIntervalLabel = runtimeInfo
+    ? `${(runtimeInfo.scrapeIntervalMs / 1000).toFixed(runtimeInfo.scrapeIntervalMs % 1000 === 0 ? 0 : 1)}s`
+    : '1s';
+  const retentionLabel = formatRetentionLabel(runtimeInfo?.retentionSec);
+  const storageText = runtimeInfo?.storage?.enabled
+    ? `持久化已启用（${formatBytes(runtimeInfo.storage.diskUsageBytes)} / 上限 ${runtimeInfo.storage.maxDiskMB > 0 ? `${runtimeInfo.storage.maxDiskMB}MB` : '不限'}）`
+    : '仅内存保存（未挂载 --data-dir）';
+
   return (
-    <header className="h-[7%] min-h-[48px] max-h-[58px] shrink-0 apple-card flex items-center justify-between gap-2.5 px-4">
+    <header className="h-[7%] min-h-[48px] max-h-[58px] shrink-0 apple-card flex items-center justify-between gap-2 px-3.5">
       {/* 左侧：Apple 风格徽标 + 节点选择胶囊 + 大屏轮播 */}
-      <div className="flex items-center gap-2.5 min-w-0">
+      <div className="flex items-center gap-2 min-w-0">
         <div className="flex items-center gap-2 shrink-0">
           <div className="w-7 h-7 rounded-xl bg-gradient-to-b from-[#30D158]/25 to-[#30D158]/10 border border-[#30D158]/30 flex items-center justify-center text-[#30D158]">
             <Activity className="w-4 h-4" />
@@ -103,8 +134,8 @@ export function TopBar({
               </span>
             )}
             {mockMode && (
-              <span className="px-2 py-0.5 text-[10px] font-medium rounded-full bg-[#0A84FF]/15 text-[#64D2FF] select-none">
-                模拟模式
+              <span className="px-1.5 py-0.5 text-[10px] font-medium rounded-full bg-[#0A84FF]/15 text-[#64D2FF] select-none">
+                模拟
               </span>
             )}
           </div>
@@ -117,7 +148,7 @@ export function TopBar({
             aria-label="选择监控节点"
             value={activeNodeId}
             onChange={(e) => onSelectNode(e.target.value)}
-            className="bg-white/[0.06] hover:bg-white/[0.10] text-[#F5F5F7] text-xs font-medium px-2.5 py-1.5 rounded-xl border border-white/[0.08] focus:outline-none focus:border-[#0A84FF]/70 max-w-[220px] truncate cursor-pointer transition-colors"
+            className="bg-white/[0.06] hover:bg-white/[0.10] text-[#F5F5F7] text-xs font-medium px-2.5 py-1.5 rounded-xl border border-white/[0.08] focus:outline-none focus:border-[#0A84FF]/70 max-w-[205px] truncate cursor-pointer transition-colors"
           >
             <option value="all" className="bg-[#1C1C1E] text-[#F5F5F7]">
               集群汇总 ({nodes.length} 节点)
@@ -181,17 +212,17 @@ export function TopBar({
       </div>
 
       {/* 中间：可复制的当前模型名与引擎运行时长 */}
-      <div className="flex items-center gap-2.5 min-w-0 px-3 py-1 rounded-full bg-white/[0.04] border border-white/[0.06]">
+      <div className="flex items-center gap-2 min-w-0 px-3 py-1 rounded-full bg-white/[0.04] border border-white/[0.06]">
         <div className="flex items-center gap-1.5 min-w-0">
           <span className="text-[11px] text-white/40 font-medium shrink-0">当前模型</span>
-          <span className="text-xs font-semibold text-[#F5F5F7] truncate max-w-[200px]" title={formatModelDisplay(summary?.modelName)}>
+          <span className="text-xs font-semibold text-[#F5F5F7] truncate max-w-[175px]" title={formatModelDisplay(summary?.modelName)}>
             {formatModelDisplay(summary?.modelName)}
           </span>
         </div>
 
-        <div className="hidden xl:block h-3 w-px bg-white/10 shrink-0" />
+        <div className="hidden 2xl:block h-3 w-px bg-white/10 shrink-0" />
 
-        <div className="hidden xl:flex items-center gap-1.5 shrink-0">
+        <div className="hidden 2xl:flex items-center gap-1.5 shrink-0">
           <Clock className="w-3 h-3 text-white/40" />
           <span className="text-[11px] text-white/40 font-medium">运行时长</span>
           <span className="text-xs font-medium text-white/85 tabular-nums">
@@ -205,8 +236,8 @@ export function TopBar({
         </div>
       </div>
 
-      {/* 右侧：在线呼吸状态 + 6 档 Apple 分段式时间窗控件 + 全屏 */}
-      <div className="flex items-center gap-2 shrink-0">
+      {/* 右侧：在线呼吸状态 + 7 档时间窗 + 历史查询 + 一键复制 + 全屏 */}
+      <div className="flex items-center gap-1.5 shrink-0">
         <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-white/[0.04] border border-white/[0.06]">
           <span
             className={`w-2 h-2 rounded-full ${
@@ -219,9 +250,9 @@ export function TopBar({
           <span className="text-white/15">·</span>
           <span className="text-xs text-white/55 tabular-nums">{scrapeMs}ms</span>
           <InfoTip
-            title="采集延迟 (Scrape Latency)"
-            formula="单次 GET /metrics 往返耗时"
-            description="后端并发拉取目标节点 Prometheus 指标的 HTTP 耗时（毫秒）。若某节点超时或离线，仅该节点标记离线，不阻塞其他节点采集。"
+            title="采集频率与历史存储"
+            formula={`监测频率 ${scrapeIntervalLabel} · 最长保存 ${retentionLabel}`}
+            description={`单次 GET /metrics 耗时 ${scrapeMs}ms。当前存储状态：${storageText}，并支持定期自动清理过期分片。`}
           />
         </div>
 
@@ -231,7 +262,7 @@ export function TopBar({
               key={r.id}
               type="button"
               onClick={() => onSelectRange(r.id)}
-              className={`px-2 py-1 rounded-[8px] text-[11px] font-medium transition-all cursor-pointer tabular-nums ${
+              className={`px-1.5 py-1 rounded-[8px] text-[11px] font-medium transition-all cursor-pointer tabular-nums ${
                 range === r.id
                   ? 'apple-segmented-active text-[#F5F5F7]'
                   : 'text-white/45 hover:text-white/80'
@@ -242,13 +273,46 @@ export function TopBar({
           ))}
         </div>
 
+        {/* 历史自定义区间查询 */}
+        <div className="flex items-center select-none shrink-0">
+          <button
+            type="button"
+            onClick={onOpenHistoryModal}
+            aria-label="历史时间范围查询"
+            title="按自定义时间范围查询历史指标并一键导出"
+            className={`flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-medium border transition-all cursor-pointer ${
+              isCustom
+                ? 'rounded-l-xl bg-[#0A84FF]/20 text-[#64D2FF] border-[#0A84FF]/40'
+                : 'rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-white/75 hover:text-[#F5F5F7] border-white/[0.08]'
+            }`}
+          >
+            <Calendar className="w-3.5 h-3.5" />
+            <span>{isCustom ? '历史回放' : '历史'}</span>
+          </button>
+          {isCustom && (
+            <button
+              type="button"
+              onClick={onClearCustomRange}
+              aria-label="退出历史回放返回实时"
+              title="返回实时监控 (15分钟)"
+              className="px-1.5 py-1.5 rounded-r-xl bg-[#0A84FF]/20 hover:bg-[#0A84FF]/35 text-[#64D2FF] border border-l-0 border-[#0A84FF]/40 transition-colors cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+
         <button
           type="button"
           onClick={handleCopyClick}
           disabled={copyState === 'copying'}
-          aria-label="复制近5分钟指标给 AI Agent"
-          title="一键复制当前视图近 5 分钟结构化指标（Markdown 格式，便于直接粘贴给 AI Agent 分析）"
-          className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl text-[11px] font-medium border transition-all cursor-pointer select-none shrink-0 ${
+          aria-label="复制指标数据给 AI Agent"
+          title={
+            isCustom
+              ? '一键复制当前查询时段的结构化指标（Markdown 格式）'
+              : '一键复制当前视图近 5 分钟结构化指标（Markdown 格式，便于直接粘贴给 AI Agent 分析）'
+          }
+          className={`flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-[11px] font-medium border transition-all cursor-pointer select-none shrink-0 ${
             copyState === 'copied'
               ? 'bg-[#30D158]/15 text-[#30D158] border-[#30D158]/35'
               : copyState === 'error'
@@ -274,7 +338,7 @@ export function TopBar({
           ) : (
             <>
               <Copy className="w-3.5 h-3.5" />
-              <span>复制5m</span>
+              <span>{isCustom ? '复制区间' : '复制5m'}</span>
             </>
           )}
         </button>

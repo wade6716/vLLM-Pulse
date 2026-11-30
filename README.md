@@ -133,9 +133,13 @@ docker compose up -d
 | `--config` | — | YAML 配置文件路径 |
 | `--host` | `0.0.0.0` | HTTP 服务监听地址 |
 | `--port` | `8080` | HTTP 服务监听端口 |
-| `--interval` | `1s` | 指标轮询与 SSE 推送间隔（支持 Go Duration 格式，最低 `200ms`） |
-| `--timeout` | `2s` | 单节点单次 `/metrics` HTTP 请求超时时间 |
-| `--retention-hours` | `24` | 1 分钟降采样环保留时长（范围 `6` ~ `24` 小时） |
+| `--interval` | `1s` | 指标轮询与 SSE 推送间隔（最低 `200ms`，环境变量 `VLLM_PULSE_SCRAPE_INTERVAL`） |
+| `--timeout` | `2s` | 单节点单次 `/metrics` HTTP 请求超时时间（`VLLM_PULSE_SCRAPE_TIMEOUT`） |
+| `--data-dir` | `""`（镜像默认 `/data`） | 历史持久化存储目录；留空则纯内存运行（`VLLM_PULSE_DATA_DIR`） |
+| `--retention` | `1d` | 最长历史保存周期（支持 `1d`、`7d`、`24h`，范围 `1h` ~ `7d`；`VLLM_PULSE_RETENTION`） |
+| `--cleanup-interval` | `1h` | 过期历史分片自动清理巡检周期（`VLLM_PULSE_CLEANUP_INTERVAL`） |
+| `--flush-interval` | `30s` | 运行状态快照 `state.json` 落盘周期（`VLLM_PULSE_FLUSH_INTERVAL`） |
+| `--max-disk-mb` | `512` | 历史存储目录最大磁盘配额（MB，`0` 表示不限制；`VLLM_PULSE_MAX_DISK_MB`） |
 | `--version` / `-v` | `false` | 打印版本号、Commit 与构建时间后退出 |
 
 ---
@@ -153,8 +157,16 @@ scrape:
   interval: 1s
   timeout: 2s
 
-# 1 分钟降采样环保留时长（6 ~ 24 小时）
-retention_hours: 24
+storage:
+  # 持久化目录（容器镜像默认通过 VLLM_PULSE_DATA_DIR=/data 挂载保留）
+  dir: "/data"
+  # 最长历史保存周期（默认 1d，最长支持 7d）
+  retention: 1d
+  # 自动清理与状态快照周期
+  cleanup_interval: 1h
+  flush_interval: 30s
+  # 磁盘配额上限（MB，0 表示不限）
+  max_disk_mb: 512
 
 nodes:
   - id: qwen3-a100
@@ -222,7 +234,8 @@ flowchart LR
 | --- | --- |
 | `GET /api/health` | 健康检查，返回运行状态与是否处于 `--mock` 模式 |
 | `GET /api/nodes` | 返回所有节点摘要、集群汇总摘要及健康状态 |
-| `GET /api/snapshot?node={id\|all}&range=1m\|5m\|15m\|1h\|6h\|24h` | 返回指定节点（或 `all` 集群聚合）的历史 Ring Buffer 快照与抢占事件列表 |
+| `GET /api/snapshot?node={id\|all}&range=1m\|5m\|15m\|1h\|6h\|24h\|7d` | 返回指定节点（或 `all` 集群聚合）的历史 Ring Buffer / 持久化快照与抢占事件列表 |
+| `GET /api/snapshot?node={id\|all}&from={ms}&to={ms}` | 按自定义起止时间戳（毫秒，跨度最长 7 天）查询历史区间指标 |
 | `GET /api/stream` | SSE 长连接（`event: tick`），每秒推送全节点与集群最新状态帧 |
 | `POST /api/nodes` | 运行时动态添加临时监控节点（请求体 `{ name, url, headers }`） |
 | `DELETE /api/nodes/{id}` | 运行时移除动态添加的临时监控节点 |

@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
+  CustomTimeRange,
   MetricPoint,
   NodeSummary,
   PreemptionEvent,
+  RuntimeInfo,
   SnapshotResponse,
   StreamFrame,
   TimeRange,
@@ -17,6 +19,7 @@ interface UseMetricsStreamResult {
   mockMode: boolean;
   appVersion: string;
   appCommit: string;
+  runtimeInfo: RuntimeInfo | null;
   sseConnected: boolean;
   nowMs: number;
   refreshNodes: () => Promise<void>;
@@ -24,13 +27,17 @@ interface UseMetricsStreamResult {
   deleteNode: (id: string) => Promise<void>;
 }
 
-const RANGE_CONFIG: Record<TimeRange, { lowFreq: boolean; windowMs: number; maxPoints: number }> = {
-  '1m': { lowFreq: false, windowMs: 60_000, maxPoints: 65 },
-  '5m': { lowFreq: false, windowMs: 300_000, maxPoints: 305 },
-  '15m': { lowFreq: false, windowMs: 900_000, maxPoints: 905 },
+const RANGE_CONFIG: Record<
+  Exclude<TimeRange, 'custom'>,
+  { lowFreq: boolean; windowMs: number; maxPoints: number }
+> = {
+  '1m': { lowFreq: false, windowMs: 60_000, maxPoints: 300 },
+  '5m': { lowFreq: false, windowMs: 300_000, maxPoints: 900 },
+  '15m': { lowFreq: false, windowMs: 900_000, maxPoints: 4500 },
   '1h': { lowFreq: true, windowMs: 3_600_000, maxPoints: 65 },
   '6h': { lowFreq: true, windowMs: 21_600_000, maxPoints: 365 },
   '24h': { lowFreq: true, windowMs: 86_400_000, maxPoints: 1445 },
+  '7d': { lowFreq: true, windowMs: 7 * 86_400_000, maxPoints: 1445 },
 };
 
 function prunePoints(pts: MetricPoint[], cutoffTs: number, maxPoints: number): MetricPoint[] {
@@ -42,7 +49,11 @@ function prunePoints(pts: MetricPoint[], cutoffTs: number, maxPoints: number): M
   return sliced.length > maxPoints ? sliced.slice(sliced.length - maxPoints) : sliced;
 }
 
-export function useMetricsStream(activeNodeId: string, range: TimeRange): UseMetricsStreamResult {
+export function useMetricsStream(
+  activeNodeId: string,
+  range: TimeRange,
+  customRange: CustomTimeRange | null,
+): UseMetricsStreamResult {
   const [nodes, setNodes] = useState<NodeSummary[]>([]);
   const [clusterSummary, setClusterSummary] = useState<NodeSummary | null>(null);
   const [activeSummary, setActiveSummary] = useState<NodeSummary | null>(null);
@@ -51,41 +62,58 @@ export function useMetricsStream(activeNodeId: string, range: TimeRange): UseMet
   const [mockMode, setMockMode] = useState(false);
   const [appVersion, setAppVersion] = useState('');
   const [appCommit, setAppCommit] = useState('');
+  const [runtimeInfo, setRuntimeInfo] = useState<RuntimeInfo | null>(null);
   const [sseConnected, setSseConnected] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const activeNodeRef = useRef(activeNodeId);
   const rangeRef = useRef(range);
+  const customRangeRef = useRef(customRange);
   activeNodeRef.current = activeNodeId;
   rangeRef.current = range;
+  customRangeRef.current = customRange;
 
-  const fetchSnapshot = useCallback(async (nodeId: string, timeRange: TimeRange) => {
-    try {
-      const res = await fetch(`/api/snapshot?node=${encodeURIComponent(nodeId)}&range=${timeRange}`);
-      if (!res.ok) return;
-      const data: SnapshotResponse = await res.json();
-      if (activeNodeRef.current !== nodeId || rangeRef.current !== timeRange) return;
+  const fetchSnapshot = useCallback(
+    async (nodeId: string, timeRange: TimeRange, custom: CustomTimeRange | null) => {
+      try {
+        const url =
+          timeRange === 'custom' && custom
+            ? `/api/snapshot?node=${encodeURIComponent(nodeId)}&from=${custom.fromMs}&to=${custom.toMs}`
+            : `/api/snapshot?node=${encodeURIComponent(nodeId)}&range=${timeRange}`;
+        const res = await fetch(url);
+        if (!res.ok) return;
+        const data: SnapshotResponse = await res.json();
+        if (activeNodeRef.current !== nodeId || rangeRef.current !== timeRange) return;
 
-      setNodes(data.nodes ?? []);
-      setActiveSummary(data.summary ?? null);
-      setPoints(data.points ?? []);
-      setPreemptions(data.preemptions ?? []);
-    } catch {
-      // SSE 重连时会自动恢复
-    }
-  }, []);
+        setNodes(data.nodes ?? []);
+        setActiveSummary(data.summary ?? null);
+        setPoints(data.points ?? []);
+        setPreemptions(data.preemptions ?? []);
+      } catch {
+        // SSE 重连时会自动恢复
+      }
+    },
+    [],
+  );
 
   const refreshNodes = useCallback(async () => {
     try {
       const res = await fetch('/api/nodes');
       if (!res.ok) return;
-      const data: { nodes: NodeSummary[]; cluster: NodeSummary; mock: boolean; version?: string; commit?: string } =
-        await res.json();
+      const data: {
+        nodes: NodeSummary[];
+        cluster: NodeSummary;
+        mock: boolean;
+        version?: string;
+        commit?: string;
+        runtime?: RuntimeInfo;
+      } = await res.json();
       setNodes(data.nodes ?? []);
       setClusterSummary(data.cluster ?? null);
       setMockMode(Boolean(data.mock));
       if (data.version) setAppVersion(data.version);
       if (data.commit) setAppCommit(data.commit);
+      if (data.runtime) setRuntimeInfo(data.runtime);
     } catch {
       // 忽略瞬时异常
     }
@@ -96,8 +124,8 @@ export function useMetricsStream(activeNodeId: string, range: TimeRange): UseMet
   }, [refreshNodes]);
 
   useEffect(() => {
-    void fetchSnapshot(activeNodeId, range);
-  }, [activeNodeId, range, fetchSnapshot]);
+    void fetchSnapshot(activeNodeId, range, customRange);
+  }, [activeNodeId, range, customRange, fetchSnapshot]);
 
   useEffect(() => {
     let closed = false;
@@ -126,7 +154,6 @@ export function useMetricsStream(activeNodeId: string, range: TimeRange): UseMet
 
         const curNode = activeNodeRef.current;
         const curRange = rangeRef.current;
-        const cfg = RANGE_CONFIG[curRange] ?? RANGE_CONFIG['15m'];
 
         const targetSummary =
           curNode === 'all'
@@ -137,6 +164,12 @@ export function useMetricsStream(activeNodeId: string, range: TimeRange): UseMet
           setActiveSummary(targetSummary);
         }
 
+        // 自定义历史回放模式下冻结历史图表波形，避免被实时点破坏区间范围
+        if (curRange === 'custom') {
+          return;
+        }
+
+        const cfg = RANGE_CONFIG[curRange] ?? RANGE_CONFIG['15m'];
         const latest = targetSummary?.latest;
         if (latest) {
           setPoints((prev) => {
@@ -225,6 +258,7 @@ export function useMetricsStream(activeNodeId: string, range: TimeRange): UseMet
     mockMode,
     appVersion,
     appCommit,
+    runtimeInfo,
     sseConnected,
     nowMs,
     refreshNodes,

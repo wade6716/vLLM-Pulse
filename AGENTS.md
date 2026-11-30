@@ -47,6 +47,7 @@ High-signal project notes, invariants, and release conventions for AI agents wor
   - **Portal Tooltips (`InfoTip.tsx`)**: Render metric explanations via `createPortal(..., document.body)` with viewport clamping so `overflow-hidden` never clips them.
   - **ECharts Resize (`EChartBox.tsx`)**: Debounce `ResizeObserver` callbacks with `requestAnimationFrame` to prevent browser `ResizeObserver loop` warnings.
   - **Interactive Legends**: `MainPulseChart` (`生成吞吐`, `提示词吞吐`, `KV 使用率`, `抢占标记`) and `LatencyChart` (`TTFT`, `ITL`) allow toggling individual series/axes.
+  - **Persistence & Custom History (`internal/storage/`)**: Pure-Go JSONL daily shards (`history/`, `preemptions/`) + atomic `state.json` under `--data-dir` / `VLLM_PULSE_DATA_DIR` (Docker `/data` volume). Default retention `1d`, max `7d`, TTL + `max_disk_mb` auto-cleanup; supports 7 preset ranges (`1m..7d`) + custom `from/to` ms query and adaptive AI-Agent Markdown export.
 
 ---
 

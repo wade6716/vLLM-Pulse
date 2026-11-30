@@ -5,7 +5,9 @@ import (
 	"io/fs"
 	"net/http"
 	"path"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/wade6716/vllm-pulse/internal/collector"
 	"github.com/wade6716/vllm-pulse/internal/config"
@@ -16,21 +18,32 @@ import (
 
 // Server exposes the REST API, SSE stream, and embedded frontend SPA.
 type Server struct {
-	registry  *metrics.Registry
-	collector *collector.Collector
-	sseHub    *hub.SSEHub
-	mockMode  bool
-	mux       *http.ServeMux
+	registry      *metrics.Registry
+	collector     *collector.Collector
+	sseHub        *hub.SSEHub
+	mockMode      bool
+	runtimeInfoFn func() metrics.RuntimeInfo
+	onStateChange func()
+	mux           *http.ServeMux
 }
 
 // New constructs an HTTP handler mux for vLLM-Pulse.
-func New(registry *metrics.Registry, col *collector.Collector, sseHub *hub.SSEHub, mockMode bool) *Server {
+func New(
+	registry *metrics.Registry,
+	col *collector.Collector,
+	sseHub *hub.SSEHub,
+	mockMode bool,
+	runtimeInfoFn func() metrics.RuntimeInfo,
+	onStateChange func(),
+) *Server {
 	s := &Server{
-		registry:  registry,
-		collector: col,
-		sseHub:    sseHub,
-		mockMode:  mockMode,
-		mux:       http.NewServeMux(),
+		registry:      registry,
+		collector:     col,
+		sseHub:        sseHub,
+		mockMode:      mockMode,
+		runtimeInfoFn: runtimeInfoFn,
+		onStateChange: onStateChange,
+		mux:           http.NewServeMux(),
 	}
 	s.routes()
 	return s
@@ -51,6 +64,13 @@ func (s *Server) routes() {
 	s.mux.Handle("/", s.handleSPA())
 }
 
+func (s *Server) getRuntimeInfo() metrics.RuntimeInfo {
+	if s.runtimeInfoFn != nil {
+		return s.runtimeInfoFn()
+	}
+	return metrics.RuntimeInfo{}
+}
+
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":    "ok",
@@ -58,6 +78,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 		"version":   version.Display(),
 		"commit":    version.Commit,
 		"buildDate": version.BuildDate,
+		"runtime":   s.getRuntimeInfo(),
 	})
 }
 
@@ -68,6 +89,7 @@ func (s *Server) handleListNodes(w http.ResponseWriter, _ *http.Request) {
 		"mock":    s.mockMode,
 		"version": version.Display(),
 		"commit":  version.Commit,
+		"runtime": s.getRuntimeInfo(),
 	})
 }
 
@@ -102,10 +124,7 @@ func (s *Server) handleAddNode(w http.ResponseWriter, r *http.Request) {
 	id := config.SlugifyID(name, parsed.Host)
 	if _, exists := s.registry.Get(id); exists {
 		for suffix := 2; ; suffix++ {
-			candidate := id + "-" + string(rune('0'+suffix))
-			if suffix >= 10 {
-				candidate = id + "-" + parsed.Port()
-			}
+			candidate := id + "-" + strconv.Itoa(suffix)
 			if _, taken := s.registry.Get(candidate); !taken {
 				id = candidate
 				break
@@ -125,6 +144,9 @@ func (s *Server) handleAddNode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, err.Error())
 		return
 	}
+	if s.onStateChange != nil {
+		s.onStateChange()
+	}
 	writeJSON(w, http.StatusCreated, summary)
 }
 
@@ -142,6 +164,9 @@ func (s *Server) handleDeleteNode(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "node not found")
 		return
 	}
+	if s.onStateChange != nil {
+		s.onStateChange()
+	}
 	writeJSON(w, http.StatusOK, map[string]string{"deleted": id})
 }
 
@@ -150,6 +175,29 @@ func (s *Server) handleSnapshot(w http.ResponseWriter, r *http.Request) {
 	if nodeID == "" {
 		nodeID = "all"
 	}
+
+	fromStr := strings.TrimSpace(r.URL.Query().Get("from"))
+	toStr := strings.TrimSpace(r.URL.Query().Get("to"))
+	if fromStr != "" || toStr != "" {
+		fromMs, err1 := strconv.ParseInt(fromStr, 10, 64)
+		toMs, err2 := strconv.ParseInt(toStr, 10, 64)
+		if err1 != nil || err2 != nil || fromMs <= 0 || toMs <= fromMs {
+			writeError(w, http.StatusBadRequest, "invalid custom time range: expected from < to in epoch ms")
+			return
+		}
+		if toMs-fromMs > int64((config.MaxRetention+time.Minute)/time.Millisecond) {
+			writeError(w, http.StatusBadRequest, "custom time range exceeds maximum 7d limit")
+			return
+		}
+		snap, ok := s.registry.SnapshotCustomRange(nodeID, fromMs, toMs)
+		if !ok {
+			writeError(w, http.StatusNotFound, "node not found")
+			return
+		}
+		writeJSON(w, http.StatusOK, snap)
+		return
+	}
+
 	rangeStr := r.URL.Query().Get("range")
 	if rangeStr == "" {
 		rangeStr = "15m"

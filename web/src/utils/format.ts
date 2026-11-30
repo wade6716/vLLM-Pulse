@@ -49,6 +49,33 @@ export function formatTimeClock(tsMs: number, withSeconds = true): string {
   return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 }
 
+export function formatTimeAxis(tsMs: number, spanMs: number): string {
+  const d = new Date(tsMs);
+  const pad = (n: number) => n.toString().padStart(2, '0');
+  if (spanMs <= 20 * 60_000) {
+    return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  }
+  if (spanMs <= 26 * 3600_000) {
+    return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+export function formatBytes(bytes: number | undefined): string {
+  if (!bytes || bytes <= 0) return '0 B';
+  if (bytes >= 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${bytes} B`;
+}
+
+export function formatRetentionLabel(sec: number | undefined): string {
+  if (!sec || sec <= 0) return '1 天';
+  const hours = Math.round(sec / 3600);
+  if (hours >= 24 && hours % 24 === 0) return `${hours / 24} 天`;
+  return `${hours} 小时`;
+}
+
 export function formatModelDisplay(raw?: string): string {
   if (!raw || raw === 'unknown') return '等待采集...';
   if (raw === 'Multi-Node Cluster') return '多节点集群';

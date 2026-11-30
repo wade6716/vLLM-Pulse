@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { AddNodeModal } from './components/AddNodeModal';
 import { DiagnosticPanel } from './components/DiagnosticPanel';
+import { HistoryQueryModal } from './components/HistoryQueryModal';
 import { KpiRow } from './components/KpiRow';
 import { KvPreemptionPanel } from './components/KvPreemptionPanel';
 import { LatencyChart } from './components/LatencyChart';
@@ -8,18 +9,20 @@ import { MainPulseChart } from './components/MainPulseChart';
 import { TopBar } from './components/TopBar';
 import { useMetricsStream } from './hooks/useMetricsStream';
 import { useTvRotation } from './hooks/useTvRotation';
-import type { SnapshotResponse, TimeRange } from './types';
+import type { CustomTimeRange, SnapshotResponse, TimeRange } from './types';
 import {
   buildFallbackFiveMinuteSnapshot,
   copyTextToClipboard,
-  formatFiveMinuteReport,
+  formatMetricsReport,
 } from './utils/exportMetrics';
 
 export function App() {
   const [activeNodeId, setActiveNodeId] = useState<string>('all');
   const [range, setRange] = useState<TimeRange>('15m');
+  const [customRange, setCustomRange] = useState<CustomTimeRange | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [addModalOpen, setAddModalOpen] = useState(false);
+  const [historyModalOpen, setHistoryModalOpen] = useState(false);
 
   const {
     nodes,
@@ -30,11 +33,12 @@ export function App() {
     mockMode,
     appVersion,
     appCommit,
+    runtimeInfo,
     sseConnected,
     nowMs,
     addNode,
     deleteNode,
-  } = useMetricsStream(activeNodeId, range);
+  } = useMetricsStream(activeNodeId, range, customRange);
 
   // 单节点配置时默认直接展示该节点
   useEffect(() => {
@@ -75,13 +79,43 @@ export function App() {
     [tvRotate, setTvRotate],
   );
 
+  const handleSelectPresetRange = useCallback((r: TimeRange) => {
+    setCustomRange(null);
+    setRange(r);
+  }, []);
+
+  const handleApplyCustomRange = useCallback(
+    (cr: CustomTimeRange) => {
+      if (tvRotate) {
+        setTvRotate(false);
+      }
+      setCustomRange(cr);
+      setRange('custom');
+    },
+    [tvRotate, setTvRotate],
+  );
+
+  const handleClearCustomRange = useCallback(() => {
+    setCustomRange(null);
+    setRange('15m');
+  }, []);
+
   const displaySummary = activeNodeId === 'all' ? (clusterSummary ?? activeSummary) : activeSummary;
   const isCritical = displaySummary?.alertLevel === 'critical';
 
-  const handleCopy5mMetrics = useCallback(async () => {
+  const activeNodeLabel =
+    activeNodeId === 'all'
+      ? `集群汇总 (${nodes.length} 节点)`
+      : (nodes.find((n) => n.id === activeNodeId)?.name ?? activeNodeId);
+
+  const handleCopyMetrics = useCallback(async () => {
     let snap: SnapshotResponse | null = null;
     try {
-      const res = await fetch(`/api/snapshot?node=${encodeURIComponent(activeNodeId)}&range=5m`);
+      const url =
+        range === 'custom' && customRange
+          ? `/api/snapshot?node=${encodeURIComponent(activeNodeId)}&from=${customRange.fromMs}&to=${customRange.toMs}`
+          : `/api/snapshot?node=${encodeURIComponent(activeNodeId)}&range=5m`;
+      const res = await fetch(url);
       if (res.ok) {
         snap = (await res.json()) as SnapshotResponse;
       }
@@ -89,17 +123,54 @@ export function App() {
       // Fall back to in-memory data if request fails
     }
     if (!snap) {
-      snap = buildFallbackFiveMinuteSnapshot(
-        activeNodeId,
-        displaySummary,
-        points,
-        preemptions,
-        nodes,
-      );
+      snap =
+        range === 'custom' && customRange
+          ? {
+              nodeId: activeNodeId,
+              range: 'custom',
+              fromMs: customRange.fromMs,
+              toMs: customRange.toMs,
+              summary: displaySummary ?? {
+                id: activeNodeId,
+                name: activeNodeLabel,
+                url: '',
+                modelName: 'unknown',
+                status: 'OFFLINE',
+                scrapeDurationMs: 0,
+                uptimeSec: 0,
+                hasSpecDecode: false,
+                dynamic: false,
+                alertLevel: 'normal',
+                totalGenTokens: 0,
+                totalPromptTokens: 0,
+                latest: null,
+              },
+              points,
+              preemptions,
+              nodes,
+            }
+          : buildFallbackFiveMinuteSnapshot(
+              activeNodeId,
+              displaySummary,
+              points,
+              preemptions,
+              nodes,
+            );
     }
-    const markdown = formatFiveMinuteReport(snap, { appVersion, mockMode });
+    const markdown = formatMetricsReport(snap, { appVersion, mockMode });
     await copyTextToClipboard(markdown);
-  }, [activeNodeId, displaySummary, points, preemptions, nodes, appVersion, mockMode]);
+  }, [
+    activeNodeId,
+    activeNodeLabel,
+    range,
+    customRange,
+    displaySummary,
+    points,
+    preemptions,
+    nodes,
+    appVersion,
+    mockMode,
+  ]);
 
   return (
     <main
@@ -114,7 +185,10 @@ export function App() {
         onSelectNode={handleSelectNode}
         summary={displaySummary}
         range={range}
-        onSelectRange={setRange}
+        customRange={customRange}
+        onSelectRange={handleSelectPresetRange}
+        onClearCustomRange={handleClearCustomRange}
+        onOpenHistoryModal={() => setHistoryModalOpen(true)}
         tvRotate={tvRotate}
         onToggleTvRotate={() => setTvRotate(!tvRotate)}
         lockedByAlert={lockedByAlert}
@@ -122,11 +196,12 @@ export function App() {
         mockMode={mockMode}
         appVersion={appVersion}
         appCommit={appCommit}
+        runtimeInfo={runtimeInfo}
         sseConnected={sseConnected}
         isFullscreen={isFullscreen}
         onToggleFullscreen={toggleFullscreen}
         onOpenAddNode={() => setAddModalOpen(true)}
-        onCopy5mMetrics={handleCopy5mMetrics}
+        onCopyMetrics={handleCopyMetrics}
       />
 
       {/* 第二区：4 张核心 KPI 脉冲卡 (~18.5%) */}
@@ -156,6 +231,19 @@ export function App() {
         nodes={nodes}
         onAdd={addNode}
         onDelete={deleteNode}
+      />
+
+      <HistoryQueryModal
+        open={historyModalOpen}
+        onClose={() => setHistoryModalOpen(false)}
+        activeNodeId={activeNodeId}
+        activeNodeLabel={activeNodeLabel}
+        currentCustomRange={customRange}
+        runtimeInfo={runtimeInfo}
+        appVersion={appVersion}
+        mockMode={mockMode}
+        onApplyRange={handleApplyCustomRange}
+        onResetLive={handleClearCustomRange}
       />
     </main>
   );

@@ -73,6 +73,8 @@ type NodeSummary struct {
 type SnapshotResponse struct {
 	NodeID      string            `json:"nodeId"`
 	Range       string            `json:"range"`
+	FromMs      int64             `json:"fromMs,omitempty"`
+	ToMs        int64             `json:"toMs,omitempty"`
 	Summary     NodeSummary       `json:"summary"`
 	Points      []MetricPoint     `json:"points"`
 	Preemptions []PreemptionEvent `json:"preemptions"`
@@ -85,4 +87,42 @@ type StreamFrame struct {
 	Nodes          []NodeSummary     `json:"nodes"`
 	Cluster        NodeSummary       `json:"cluster"`
 	NewPreemptions []PreemptionEvent `json:"newPreemptions,omitempty"`
+}
+
+// StorageStats describes the local persistence store state and retention configuration.
+type StorageStats struct {
+	Enabled            bool   `json:"enabled"`
+	Dir                string `json:"dir,omitempty"`
+	RetentionSec       int64  `json:"retentionSec"`
+	CleanupIntervalSec int64  `json:"cleanupIntervalSec"`
+	MaxDiskMB          int    `json:"maxDiskMB"`
+	DiskUsageBytes     int64  `json:"diskUsageBytes"`
+}
+
+// RuntimeInfo surfaces active polling & storage settings to the API and UI.
+type RuntimeInfo struct {
+	ScrapeIntervalMs int64        `json:"scrapeIntervalMs"`
+	RetentionSec     int64        `json:"retentionSec"`
+	Storage          StorageStats `json:"storage"`
+}
+
+// NodePersistedState stores crash-safe recent state for fast restart hydration.
+type NodePersistedState struct {
+	ID                string        `json:"id"`
+	ModelName         string        `json:"modelName"`
+	HasSpecDecode     bool          `json:"hasSpecDecode"`
+	TotalGenTokens    float64       `json:"totalGenTokens"`
+	TotalPromptTokens float64       `json:"totalPromptTokens"`
+	TotalPreemptions  float64       `json:"totalPreemptions"`
+	LastPreemptionTs  int64         `json:"lastPreemptionTs,omitempty"`
+	UptimeSec         int64         `json:"uptimeSec"`
+	HighFreqPoints    []MetricPoint `json:"highFreqPoints,omitempty"`
+}
+
+// Persistence abstracts durable storage of 1-minute history shards and preemption events.
+type Persistence interface {
+	AppendMinutePoint(nodeID string, pt MetricPoint) error
+	AppendPreemption(nodeID string, ev PreemptionEvent) error
+	ReadHistory(nodeID string, fromMs, toMs int64) ([]MetricPoint, error)
+	ReadPreemptions(nodeID string, fromMs, toMs int64) ([]PreemptionEvent, error)
 }

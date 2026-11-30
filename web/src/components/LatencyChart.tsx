@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import type * as echarts from 'echarts';
 import type { MetricPoint, NodeSummary, TimeRange } from '../types';
-import { formatMs, formatTimeClock } from '../utils/format';
+import { formatMs, formatTimeAxis } from '../utils/format';
 import { EChartBox } from './EChartBox';
 import { InfoTip } from './InfoTip';
 
@@ -11,8 +11,8 @@ interface LatencyChartProps {
   range: TimeRange;
 }
 
-export function LatencyChart({ summary, points, range }: LatencyChartProps) {
-  const withSec = range === '1m' || range === '5m' || range === '15m';
+export function LatencyChart({ summary, points }: LatencyChartProps) {
+  const spanMs = points.length > 1 ? points[points.length - 1].ts - points[0].ts : 0;
   const latest = summary?.latest ?? (points.length > 0 ? points[points.length - 1] : null);
   const [visible, setVisible] = useState({ ttft: true, itl: true });
 
@@ -102,7 +102,7 @@ export function LatencyChart({ summary, points, range }: LatencyChartProps) {
         axisLabel: {
           color: 'rgba(235, 235, 245, 0.38)',
           fontSize: 10,
-          formatter: (val: number) => formatTimeClock(val, withSec),
+          formatter: (val: number) => formatTimeAxis(val, spanMs),
         },
       },
       yAxis: [
@@ -131,7 +131,7 @@ export function LatencyChart({ summary, points, range }: LatencyChartProps) {
       ],
       series: seriesList,
     };
-  }, [points, withSec, visible]);
+  }, [points, spanMs, visible]);
 
   return (
     <div className="apple-card flex flex-col p-4 min-h-0">
