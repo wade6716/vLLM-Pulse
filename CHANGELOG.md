@@ -4,6 +4,17 @@
 
 每次发版只需更新根目录 `VERSION` 文件并在本文件顶部添加对应 `## [x.y.z]` 段落，推送至 `main` 分支后 GitHub Actions 将自动打 Tag、提取此处更新说明并发布 Release 与多架构镜像。
 
+## [0.4.0] - 2026-11-30
+
+### ✨ 新特性
+- **全量 vLLM V1 / HTTP 网关 / 进程运行时指标扩展与全景视图**：
+  - **后端采集引擎（`internal/metrics/`、`internal/collector/mock.go`）**：新增请求 QPS 与结束原因（`stop`/`length`/`abort`/`error`/`repetition`）、真实单 Token 耗时 TPOT（`vllm:request_time_per_output_token_seconds`）、全链路阶段延迟（E2E / Queue / Prefill / Decode / Inference）、Token 长度与 Step Batch 分布（`request_prompt_tokens`、`request_generation_tokens`、`request_prefill_kv_computed_tokens`、`iteration_tokens_total`、`request_params_*`）、Prompt 来源拆解、外部/多模态缓存、`cache_config_info`、`engine_sleep_state`、`tool_call_parser_invocations_total`、MFU 估算、HTTP 网关（2xx/4xx/5xx、高精耗时、流量与路由明细）及 OS 进程/Python GC 运行时指标，全量覆盖首次采集基线归零与重启保护并支持集群聚合。
+  - **前端大屏与全景视图**：新增顶栏 **休眠状态胶囊** 与 **全景** 指标弹窗（`AllMetricsModal`，6 大分类 1Hz 实时检视全部原始指标）；KPI 卡片补充 QPS、均入 Token、排队 P50/截断计数与累计省算；KV 面板新增 `cache_config_info` 容量配置条；主脉搏新增可开关 **请求 QPS** 曲线；延迟卡片升级为 **首字/字间（含 TPOT 对比）/ 阶段拆解 / 端到端** 三视角；右下角升级为 **集群排行 / 投机解码（补全 Draft 与 Accepted 速率）/ 负载画像 / 网关与进程 / 抢占流水** 多标签诊断面板；同步升级 AI Agent Markdown 导出报告。
+
+### 🎨 体验优化
+- **主脉搏视觉优化（KV 曲线平滑与独立抢占频率柱状图）**：
+  - 将 KV 使用率曲线升级为自适应平滑连续实线（悬停提示保留原始精确值与 85% 高危区标记），并将抢占事件重构为下方联动时间轴的分桶频率柱状图与峰值标签，避免高负载抢占风暴遮挡主曲线。
+
 ## [0.3.0] - 2026-11-30
 
 ### ✨ 新特性
