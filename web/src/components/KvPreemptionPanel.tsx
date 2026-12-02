@@ -1,22 +1,36 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Flame, ShieldCheck, Zap } from 'lucide-react';
 import type * as echarts from 'echarts';
-import type { NodeSummary } from '../types';
+import type { MetricPoint, NodeSummary, TimeRange } from '../types';
+import { summarizeValues } from '../utils/chartSeries';
 import { formatAgo, formatCompact, kvStatusLabel, kvThresholdColor, kvThresholdTextClass } from '../utils/format';
 import { EChartBox } from './EChartBox';
 import { InfoTip } from './InfoTip';
 
 interface KvPreemptionPanelProps {
   summary: NodeSummary | null;
+  points: MetricPoint[];
+  range: TimeRange;
   nowMs: number;
 }
 
-export function KvPreemptionPanel({ summary, nowMs }: KvPreemptionPanelProps) {
+export function KvPreemptionPanel({ summary, points, range, nowMs }: KvPreemptionPanelProps) {
+  const isHistory = range === 'custom';
   const latest = summary?.latest;
-  const kvPct = latest?.kvCachePct ?? 0;
-  const maxKvPct = latest?.maxKvCachePct ?? kvPct;
-  const deltaPreempt = latest?.deltaPreemptions ?? 0;
-  const totalPreempt = latest?.totalPreemptions ?? 0;
+  const kvRangeStats = useMemo(() => summarizeValues(points.map((p) => p.kvCachePct)), [points]);
+  const kvRangePeak = useMemo(
+    () => points.reduce((acc, p) => Math.max(acc, p.kvCachePct, p.maxKvCachePct), 0),
+    [points],
+  );
+  const rangePreemptions = useMemo(
+    () => points.reduce((acc, p) => acc + (p.deltaPreemptions ?? 0), 0),
+    [points],
+  );
+
+  const kvPct = isHistory ? (kvRangeStats.avg ?? 0) : (latest?.kvCachePct ?? 0);
+  const maxKvPct = isHistory ? kvRangePeak : (latest?.maxKvCachePct ?? kvPct);
+  const deltaPreempt = isHistory ? 0 : (latest?.deltaPreemptions ?? 0);
+  const totalPreempt = isHistory ? rangePreemptions : (latest?.totalPreemptions ?? 0);
   const lastPreemptTs = summary?.lastPreemptionTs ?? 0;
 
   const [pulseActive, setPulseActive] = useState(false);
@@ -114,6 +128,8 @@ export function KvPreemptionPanel({ summary, nowMs }: KvPreemptionPanelProps) {
 
   const cc = summary?.ext?.cacheConfig;
   const kvTokensNum = cc?.kvCacheSizeTokens ? Number(cc.kvCacheSizeTokens) : NaN;
+  const usedKvTokens =
+    !Number.isNaN(kvTokensNum) && kvTokensNum > 0 ? Math.round((kvPct / 100) * kvTokensNum) : NaN;
   const gpuUtilNum = cc?.gpuMemoryUtilization ? Number(cc.gpuMemoryUtilization) : NaN;
   const maxConcNum = cc?.kvCacheMaxConcurrency ? Number(cc.kvCacheMaxConcurrency) : NaN;
   const maxConcDisplay = !Number.isNaN(maxConcNum)
@@ -126,17 +142,22 @@ export function KvPreemptionPanel({ summary, nowMs }: KvPreemptionPanelProps) {
     <div className={`apple-card flex flex-col justify-between p-4 transition-all duration-300 min-h-0 ${cardTone}`}>
       {/* 标题栏 */}
       <div className="flex items-center justify-between gap-2 shrink-0">
-        <div className="flex items-center gap-1.5">
-          <span className="text-[13px] font-semibold text-[#F5F5F7] tracking-tight">
+        <div className="flex items-center gap-1.5 min-w-0">
+          <span className="text-[13px] font-semibold text-[#F5F5F7] tracking-tight shrink-0">
             KV Cache 显存压力
           </span>
           <InfoTip
             title="KV Cache 显存块占用率"
             formula="vllm:kv_cache_usage_perc / gpu_cache_usage_perc"
-            description="vLLM 显存中 KV Cache 块的使用比例。70%～85% 进入琥珀预警区，≥ 85% 进入红色高危区，极易触发容量排队与请求抢占重算。"
+            description="vLLM 显存中 KV Cache 块的使用比例。70%～85% 进入琥珀预警区，≥ 85% 进入红色高危区，极易触发容量排队与请求抢占重算。历史回放模式下自动展示所选区间均值与峰值。"
           />
-          {summary?.id === 'all' && maxKvPct > kvPct + 1 && (
-            <span className={`text-[11px] tabular-nums px-2 py-0.5 rounded-full bg-white/[0.06] ${kvThresholdTextClass(maxKvPct)}`}>
+          {isHistory && (
+            <span className="px-1.5 py-0.5 rounded-full bg-[#0A84FF]/20 text-[#64D2FF] text-[10px] font-medium shrink-0">
+              历史均值
+            </span>
+          )}
+          {(isHistory || summary?.id === 'all') && maxKvPct > kvPct + 1 && (
+            <span className={`text-[11px] tabular-nums px-2 py-0.5 rounded-full bg-white/[0.06] shrink-0 ${kvThresholdTextClass(maxKvPct)}`}>
               峰值 {maxKvPct.toFixed(1)}%
             </span>
           )}
@@ -156,12 +177,14 @@ export function KvPreemptionPanel({ summary, nowMs }: KvPreemptionPanelProps) {
         <EChartBox option={ringOption} />
       </div>
 
-      {/* KV Cache 容量配置信息条 */}
+      {/* KV Cache 容量配置信息条（含已用 / 总计 KV Tokens 估算） */}
       {cc && (
         <div className="shrink-0 mb-2 flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-white/[0.03] border border-white/[0.05] text-[11px] text-white/60 tabular-nums">
           <div className="flex items-center gap-1.5 min-w-0 truncate">
             <span>
-              容量 {!Number.isNaN(kvTokensNum) ? `${formatCompact(kvTokensNum)} tok` : '--'}
+              {!Number.isNaN(usedKvTokens) && !Number.isNaN(kvTokensNum)
+                ? `已用 ≈${formatCompact(usedKvTokens)} / ${formatCompact(kvTokensNum)} tok`
+                : `容量 ${!Number.isNaN(kvTokensNum) ? `${formatCompact(kvTokensNum)} tok` : '--'}`}
             </span>
             {cc.numGpuBlocks && cc.blockSize && (
               <>
@@ -183,8 +206,8 @@ export function KvPreemptionPanel({ summary, nowMs }: KvPreemptionPanelProps) {
             )}
           </div>
           <InfoTip
-            title="KV Cache 静态配置 (vllm:cache_config_info)"
-            formula={`dtype=${cc.cacheDtype || 'auto'} · hash=${cc.prefixCachingHashAlgo || '--'}`}
+            title="KV Cache 静态配置与已用容量估算 (vllm:cache_config_info)"
+            formula={`已用 ≈ kv_cache_usage_perc × kv_cache_size_tokens · dtype=${cc.cacheDtype || 'auto'}`}
             description={`KV 总容量 ${cc.kvCacheSizeTokens || '--'} tokens，共 ${cc.numGpuBlocks || '--'} 个 GPU Block（每块 ${cc.blockSize || '--'}）。Prefix Caching=${cc.enablePrefixCaching || '--'}，Offload=${cc.kvOffloadingBackend || '无'}，最大理论满序列并发=${maxConcDisplay}。`}
           />
         </div>
@@ -205,18 +228,24 @@ export function KvPreemptionPanel({ summary, nowMs }: KvPreemptionPanelProps) {
             )}
             <div
               className={`relative z-10 w-8 h-8 rounded-full flex items-center justify-center ${
-                pulseActive
+                pulseActive || (isHistory && rangePreemptions > 0)
                   ? 'bg-[#FF453A]/25 text-[#FF6961]'
                   : 'bg-white/[0.06] text-[#30D158]'
               }`}
             >
-              {pulseActive ? <Flame className="w-4 h-4" /> : <ShieldCheck className="w-4 h-4" />}
+              {pulseActive || (isHistory && rangePreemptions > 0) ? (
+                <Flame className="w-4 h-4" />
+              ) : (
+                <ShieldCheck className="w-4 h-4" />
+              )}
             </div>
           </div>
 
           <div className="min-w-0">
             <div className="flex items-center gap-1.5">
-              <span className="text-xs font-medium text-white/75">抢占事件</span>
+              <span className="text-xs font-medium text-white/75">
+                {isHistory ? '区间抢占事件' : '抢占事件'}
+              </span>
               <InfoTip
                 title="请求抢占事件 (Preemptions)"
                 formula="vllm:num_preemptions_total (周期增量 Δ + 累计)"
@@ -229,16 +258,24 @@ export function KvPreemptionPanel({ summary, nowMs }: KvPreemptionPanelProps) {
               )}
             </div>
             <div className="text-[11px] text-white/45 truncate tabular-nums">
-              最近发生：<span className="text-white/75">{formatAgo(lastPreemptTs, nowMs)}</span>
+              {isHistory ? (
+                <span>
+                  该时段峰值 KV <span className="text-white/75">{kvRangePeak.toFixed(1)}%</span>
+                </span>
+              ) : (
+                <>
+                  最近发生：<span className="text-white/75">{formatAgo(lastPreemptTs, nowMs)}</span>
+                </>
+              )}
             </div>
           </div>
         </div>
 
         <div className="text-right shrink-0">
           <div className="text-lg font-semibold text-[#F5F5F7] tabular-nums leading-tight">
-            {Math.round(totalPreempt).toLocaleString('en-US')}
+            {isHistory && totalPreempt > 0 ? `+${Math.round(totalPreempt).toLocaleString('en-US')}` : Math.round(totalPreempt).toLocaleString('en-US')}
           </div>
-          <div className="text-[10px] text-white/40">累计次数</div>
+          <div className="text-[10px] text-white/40">{isHistory ? '区间新增' : '累计次数'}</div>
         </div>
       </div>
     </div>

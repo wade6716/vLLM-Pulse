@@ -602,3 +602,86 @@ vllm:request_success_total{engine="0",finished_reason="stop"} 11
 		t.Fatalf("expected variable-interval GenTokPerSec ~10.0 tok/s (110 / 11s), got %v", ptWake.GenTokPerSec)
 	}
 }
+
+func TestDiagSnapshotAlertingAndClusterHistoryAggregation(t *testing.T) {
+	reg := NewRegistry([]config.NodeConfig{
+		{ID: "n1", Name: "node-1", URL: "http://n1/metrics"},
+		{ID: "n2", Name: "node-2", URL: "http://n2/metrics"},
+	}, 6)
+	e1, _ := reg.Get("n1")
+	e2, _ := reg.Get("n2")
+
+	base := `
+vllm:num_requests_running{engine="0",model_name="M"} 2
+vllm:kv_cache_usage_perc{engine="0",model_name="M"} 0.30
+vllm:request_success_total{engine="0",finished_reason="stop",model_name="M"} 10
+vllm:request_success_total{engine="0",finished_reason="error",model_name="M"} 0
+vllm:request_success_total{engine="0",finished_reason="abort",model_name="M"} 0
+http_requests_total{handler="/v1/chat/completions",method="POST",status="2xx"} 10
+http_requests_total{handler="/v1/chat/completions",method="POST",status="5xx"} 0
+process_resident_memory_bytes 1000000
+process_open_fds 50
+process_max_fds 1024
+`
+	e1.Ingest(1700000000000, parseSampleText(t, base), 5)
+	e2.Ingest(1700000000000, parseSampleText(t, base), 5)
+
+	// Trigger error + 5xx on node 1 and abort spike on node 2
+	errTick := `
+vllm:num_requests_running{engine="0",model_name="M"} 2
+vllm:kv_cache_usage_perc{engine="0",model_name="M"} 0.30
+vllm:request_success_total{engine="0",finished_reason="stop",model_name="M"} 12
+vllm:request_success_total{engine="0",finished_reason="error",model_name="M"} 2
+vllm:request_success_total{engine="0",finished_reason="abort",model_name="M"} 0
+http_requests_total{handler="/v1/chat/completions",method="POST",status="2xx"} 12
+http_requests_total{handler="/v1/chat/completions",method="POST",status="5xx"} 1
+process_resident_memory_bytes 1000000
+process_open_fds 50
+process_max_fds 1024
+`
+	abortTick := `
+vllm:num_requests_running{engine="0",model_name="M"} 2
+vllm:kv_cache_usage_perc{engine="0",model_name="M"} 0.30
+vllm:request_success_total{engine="0",finished_reason="stop",model_name="M"} 11
+vllm:request_success_total{engine="0",finished_reason="error",model_name="M"} 0
+vllm:request_success_total{engine="0",finished_reason="abort",model_name="M"} 4
+http_requests_total{handler="/v1/chat/completions",method="POST",status="2xx"} 11
+http_requests_total{handler="/v1/chat/completions",method="POST",status="5xx"} 0
+process_resident_memory_bytes 2000000
+process_open_fds 60
+process_max_fds 1024
+`
+	pt1, _ := e1.Ingest(1700000001000, parseSampleText(t, errTick), 5)
+	pt2, _ := e2.Ingest(1700000001000, parseSampleText(t, abortTick), 5)
+
+	if pt1.Diag == nil || pt1.Diag.DeltaError != 2 || pt1.Diag.DeltaHttp5xx != 1 {
+		t.Fatalf("expected Diag error=2 and 5xx=1 on n1, got %+v", pt1.Diag)
+	}
+	if s1 := e1.Summary(); s1.AlertLevel != "critical" {
+		t.Fatalf("expected critical alert on n1 due to error/5xx, got %s (%v)", s1.AlertLevel, s1.AlertReasons)
+	}
+	if pt2.Diag == nil || pt2.Diag.DeltaAbort != 4 {
+		t.Fatalf("expected Diag abort=4 on n2, got %+v", pt2.Diag)
+	}
+	if s2 := e2.Summary(); s2.AlertLevel != "warn" {
+		t.Fatalf("expected warn alert on n2 due to abort>=3, got %s (%v)", s2.AlertLevel, s2.AlertReasons)
+	}
+
+	clusterSnap, ok := reg.Snapshot("all", "5m")
+	if !ok || len(clusterSnap.Points) < 2 {
+		t.Fatalf("expected cluster snapshot with >= 2 points, got ok=%v len=%d", ok, len(clusterSnap.Points))
+	}
+	lastPt := clusterSnap.Points[len(clusterSnap.Points)-1]
+	if lastPt.Diag == nil {
+		t.Fatalf("expected cluster history point Diag to be populated")
+	}
+	if lastPt.Diag.DeltaStop != 3 || lastPt.Diag.DeltaError != 2 || lastPt.Diag.DeltaAbort != 4 || lastPt.Diag.DeltaHttp5xx != 1 {
+		t.Fatalf("unexpected cluster aggregated Diag deltas: %+v", lastPt.Diag)
+	}
+	if lastPt.Diag.RssBytes != 3000000 || lastPt.Diag.OpenFds != 110 {
+		t.Fatalf("expected cluster additive RSS=3000000 OpenFds=110, got rss=%v fds=%v", lastPt.Diag.RssBytes, lastPt.Diag.OpenFds)
+	}
+	if clusterSnap.Summary.AlertLevel != "critical" {
+		t.Fatalf("expected cluster summary critical alert, got %s (%v)", clusterSnap.Summary.AlertLevel, clusterSnap.Summary.AlertReasons)
+	}
+}

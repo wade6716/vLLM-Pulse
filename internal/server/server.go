@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"io/fs"
 	"net/http"
@@ -16,10 +17,11 @@ import (
 	"github.com/wade6716/vllm-pulse/internal/version"
 )
 
-// ScrapeController exposes runtime polling configuration reads and live updates.
+// ScrapeController exposes runtime polling configuration reads, live updates, and on-demand scrapes.
 type ScrapeController interface {
 	Settings() metrics.ScrapeSettings
 	UpdateSettings(metrics.ScrapeSettings)
+	TriggerNow(ctx context.Context, nodeID string) int
 }
 
 // Server exposes the REST API, SSE stream, and embedded frontend SPA.
@@ -71,6 +73,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/snapshot", s.handleSnapshot)
 	s.mux.HandleFunc("GET /api/settings/scrape", s.handleGetScrapeSettings)
 	s.mux.HandleFunc("PUT /api/settings/scrape", s.handleUpdateScrapeSettings)
+	s.mux.HandleFunc("POST /api/scrape/now", s.handleScrapeNow)
 	s.mux.Handle("GET /api/stream", s.sseHub)
 	s.mux.Handle("/", s.handleSPA())
 }
@@ -272,6 +275,36 @@ func (s *Server) handleUpdateScrapeSettings(w http.ResponseWriter, r *http.Reque
 	writeJSON(w, http.StatusOK, map[string]any{
 		"scrape":  s.scrapeCtrl.Settings(),
 		"runtime": s.getRuntimeInfo(),
+	})
+}
+
+func (s *Server) handleScrapeNow(w http.ResponseWriter, r *http.Request) {
+	if s.scrapeCtrl == nil {
+		writeError(w, http.StatusServiceUnavailable, "scrape controller unavailable")
+		return
+	}
+	nodeID := strings.TrimSpace(r.URL.Query().Get("node"))
+	if nodeID == "" {
+		nodeID = "all"
+	}
+	if nodeID != "all" {
+		if _, ok := s.registry.Get(nodeID); !ok {
+			writeError(w, http.StatusNotFound, "node not found")
+			return
+		}
+	}
+
+	triggered := s.scrapeCtrl.TriggerNow(r.Context(), nodeID)
+	if s.sseHub != nil {
+		s.sseHub.BroadcastNow()
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"triggered": triggered,
+		"nodeId":    nodeID,
+		"ts":        time.Now().UnixMilli(),
+		"nodes":     s.registry.ListSummaries(),
+		"cluster":   s.registry.ClusterSummary(),
 	})
 }
 

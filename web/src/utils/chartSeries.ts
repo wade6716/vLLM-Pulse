@@ -1,4 +1,4 @@
-import type { MetricPoint, PreemptionEvent, TimeRange } from '../types';
+import type { MetricPoint, PreemptionEvent, SpecDecodeSnapshot, TimeRange } from '../types';
 
 export interface PreemptionBucket {
   startTs: number;
@@ -346,4 +346,470 @@ export function findBucketAt(buckets: PreemptionBucket[], ts: number): Preemptio
   const last = buckets[buckets.length - 1];
   if (ts === last.endTs) return last;
   return null;
+}
+
+export interface SeriesSummary {
+  avg: number | null;
+  max: number | null;
+  min: number | null;
+  latest: number | null;
+  count: number;
+}
+
+/** Computes avg/max/min/latest across finite non-null values. */
+export function summarizeValues(values: Array<number | null | undefined>): SeriesSummary {
+  let sum = 0;
+  let count = 0;
+  let max: number | null = null;
+  let min: number | null = null;
+  let latest: number | null = null;
+
+  for (const v of values) {
+    if (v === null || v === undefined || !Number.isFinite(v)) continue;
+    sum += v;
+    count++;
+    latest = v;
+    if (max === null || v > max) max = v;
+    if (min === null || v < min) min = v;
+  }
+
+  return {
+    avg: count > 0 ? sum / count : null,
+    max,
+    min,
+    latest,
+    count,
+  };
+}
+
+function medianStepMs(points: MetricPoint[]): number {
+  if (points.length < 2) return 1000;
+  const deltas: number[] = [];
+  for (let i = 1; i < points.length; i++) {
+    const dt = points[i].ts - points[i - 1].ts;
+    if (dt > 0) deltas.push(dt);
+  }
+  if (deltas.length === 0) return 1000;
+  deltas.sort((a, b) => a - b);
+  return deltas[Math.floor(deltas.length / 2)];
+}
+
+/**
+ * Smooths a nullable metric series (e.g., latency quantiles or prefix cache hit rate) using
+ * adaptive symmetric Gaussian smoothing:
+ * - Bridges brief no-sample gaps (<= bridgeGapMs) linearly before smoothing so curves stay fluid.
+ * - Preserves true long idle/offline breaks (> bridgeGapMs) as null so charts never mislead.
+ * - Clamps values within optional [min, max] bounds.
+ */
+export function smoothNullableSeries(
+  points: MetricPoint[],
+  getter: (p: MetricPoint) => number | null | undefined,
+  opts?: { min?: number; max?: number; bridgeGapMs?: number },
+): Array<[number, number | null]> {
+  const n = points.length;
+  if (n === 0) return [];
+
+  const minBound = opts?.min ?? 0;
+  const maxBound = opts?.max ?? Number.POSITIVE_INFINITY;
+  const clampVal = (v: number): number => {
+    if (!Number.isFinite(v)) return minBound;
+    if (v < minBound) return minBound;
+    if (v > maxBound) return maxBound;
+    return Math.round(v * 100) / 100;
+  };
+
+  const stepMs = medianStepMs(points);
+  const bridgeGapMs = opts?.bridgeGapMs ?? Math.max(60_000, stepMs * 8);
+  const smoothGapThreshold = Math.max(bridgeGapMs, stepMs * 4);
+
+  const bridged: Array<number | null> = new Array(n);
+  for (let i = 0; i < n; i++) {
+    const v = getter(points[i]);
+    bridged[i] = v !== null && v !== undefined && Number.isFinite(v) ? clampVal(v) : null;
+  }
+
+  // Bridge short null runs between valid neighbors within bridgeGapMs.
+  let prevValid = -1;
+  for (let i = 0; i < n; i++) {
+    if (bridged[i] !== null) {
+      if (prevValid >= 0 && i - prevValid > 1) {
+        const dt = points[i].ts - points[prevValid].ts;
+        if (dt <= bridgeGapMs) {
+          const startVal = bridged[prevValid] as number;
+          const endVal = bridged[i] as number;
+          const startTs = points[prevValid].ts;
+          for (let j = prevValid + 1; j < i; j++) {
+            const frac = dt > 0 ? (points[j].ts - startTs) / dt : 0.5;
+            bridged[j] = clampVal(startVal + (endVal - startVal) * frac);
+          }
+        }
+      }
+      prevValid = i;
+    }
+  }
+
+  const { radius, weights } = selectKvKernel(n);
+  const out: Array<[number, number | null]> = new Array(n);
+
+  for (let i = 0; i < n; i++) {
+    const center = bridged[i];
+    if (center === null) {
+      out[i] = [points[i].ts, null];
+      continue;
+    }
+    if (radius === 0) {
+      out[i] = [points[i].ts, center];
+      continue;
+    }
+
+    const centerWeight = weights[radius];
+    let weightedSum = center * centerWeight;
+    let totalWeight = centerWeight;
+
+    for (let step = 1; step <= radius; step++) {
+      const idx = i - step;
+      if (idx < 0 || bridged[idx] === null) break;
+      if (points[idx + 1].ts - points[idx].ts > smoothGapThreshold) break;
+      const w = weights[radius - step];
+      weightedSum += (bridged[idx] as number) * w;
+      totalWeight += w;
+    }
+
+    for (let step = 1; step <= radius; step++) {
+      const idx = i + step;
+      if (idx >= n || bridged[idx] === null) break;
+      if (points[idx].ts - points[idx - 1].ts > smoothGapThreshold) break;
+      const w = weights[radius + step];
+      weightedSum += (bridged[idx] as number) * w;
+      totalWeight += w;
+    }
+
+    out[i] = [points[i].ts, clampVal(totalWeight > 0 ? weightedSum / totalWeight : center)];
+  }
+
+  return out;
+}
+
+export interface HistoryDiagnosticsSummary {
+  diagPointCount: number;
+  pointCount: number;
+  spanSec: number;
+
+  // Request finish reasons & rate
+  totalStop: number;
+  totalLength: number;
+  totalAbort: number;
+  totalError: number;
+  totalRepetition: number;
+  totalDeltaRequests: number;
+  avgReqPerSec: number | null;
+
+  // Workload & batch
+  avgPromptTokens: number | null;
+  promptTokensP95: number | null;
+  avgGenTokens: number | null;
+  genTokensP95: number | null;
+  avgPrefillKvComputed: number | null;
+  avgIterTokens: number | null;
+  avgIterStepsPerSec: number | null;
+
+  // Prompt sources & Tool calls
+  totalLocalCompute: number;
+  totalLocalCacheHit: number;
+  totalExtKvTransfer: number;
+  totalToolCalls: number;
+  totalToolInvocations: number;
+
+  // MFU
+  hasMfu: boolean;
+  avgMfuTflops: number;
+  avgMfuReadGB: number;
+  avgMfuWriteGB: number;
+
+  // HTTP API Gateway
+  hasHttp: boolean;
+  totalHttp2xx: number;
+  totalHttp4xx: number;
+  totalHttp5xx: number;
+  avgHttpReqPerSec: number | null;
+  avgHttpP50Ms: number | null;
+  avgHttpP95Ms: number | null;
+  avgHttpReqBytesPerSec: number;
+  avgHttpRespBytesPerSec: number;
+
+  // Process & Python runtime
+  hasProcess: boolean;
+  avgRssBytes: number;
+  avgCpuPercent: number | null;
+  avgOpenFds: number;
+  maxFds: number;
+  avgGcCollectionsPerMin: number;
+
+  // Speculative decoding
+  specDecode: SpecDecodeSnapshot | null;
+
+  // Queue & Preemptions summary for selected range
+  peakWaitingCapacity: number;
+  peakWaitingDeferred: number;
+  totalDeltaPreemptions: number;
+}
+
+/** Aggregates historical DiagSnapshot and SpecDecode fields across a MetricPoint slice. */
+export function aggregateHistoryDiagnostics(points: MetricPoint[]): HistoryDiagnosticsSummary {
+  const n = points.length;
+  const spanSec = n > 1 ? Math.max(1, (points[n - 1].ts - points[0].ts) / 1000) : 1;
+
+  let diagPointCount = 0;
+  let totalStop = 0;
+  let totalLength = 0;
+  let totalAbort = 0;
+  let totalError = 0;
+  let totalRepetition = 0;
+  let totalDeltaRequests = 0;
+  let reqPerSecSum = 0;
+  let reqPerSecCnt = 0;
+
+  let promptSum = 0;
+  let promptCnt = 0;
+  let promptP95Sum = 0;
+  let promptP95Cnt = 0;
+  let genSum = 0;
+  let genCnt = 0;
+  let genP95Sum = 0;
+  let genP95Cnt = 0;
+  let prefillKvSum = 0;
+  let prefillKvCnt = 0;
+  let iterTokSum = 0;
+  let iterTokCnt = 0;
+  let iterStepsSum = 0;
+  let iterStepsCnt = 0;
+
+  let totalLocalCompute = 0;
+  let totalLocalCacheHit = 0;
+  let totalExtKvTransfer = 0;
+  let totalToolCalls = 0;
+  let totalToolInvocations = 0;
+
+  let mfuTflopsSum = 0;
+  let mfuReadSum = 0;
+  let mfuWriteSum = 0;
+  let mfuCnt = 0;
+
+  let totalHttp2xx = 0;
+  let totalHttp4xx = 0;
+  let totalHttp5xx = 0;
+  let httpReqSum = 0;
+  let httpReqCnt = 0;
+  let httpP50Sum = 0;
+  let httpP50Cnt = 0;
+  let httpP95Sum = 0;
+  let httpP95Cnt = 0;
+  let httpReqBytesSum = 0;
+  let httpRespBytesSum = 0;
+
+  let rssSum = 0;
+  let rssCnt = 0;
+  let cpuSum = 0;
+  let cpuCnt = 0;
+  let openFdsSum = 0;
+  let maxFds = 0;
+  let fdsCnt = 0;
+  let gcSum = 0;
+  let gcCnt = 0;
+
+  let specCnt = 0;
+  let specLenSum = 0;
+  let specRateSum = 0;
+  let specDraftSum = 0;
+  let specAccSum = 0;
+  const specPosSums = new Map<number, { sum: number; cnt: number }>();
+
+  let peakWaitingCapacity = 0;
+  let peakWaitingDeferred = 0;
+  let totalDeltaPreemptions = 0;
+
+  for (const p of points) {
+    totalDeltaRequests += p.deltaRequests ?? 0;
+    totalDeltaPreemptions += p.deltaPreemptions ?? 0;
+    if (p.waitingCapacity > peakWaitingCapacity) peakWaitingCapacity = p.waitingCapacity;
+    if (p.waitingDeferred > peakWaitingDeferred) peakWaitingDeferred = p.waitingDeferred;
+    if (p.reqPerSec !== undefined && Number.isFinite(p.reqPerSec)) {
+      reqPerSecSum += p.reqPerSec;
+      reqPerSecCnt++;
+    }
+
+    if (p.specDecode?.enabled) {
+      specCnt++;
+      specLenSum += p.specDecode.meanAcceptanceLength;
+      specRateSum += p.specDecode.acceptanceRate;
+      specDraftSum += p.specDecode.draftTokensPerSec;
+      specAccSum += p.specDecode.acceptedTokensPerSec;
+      if (p.specDecode.perPosition) {
+        for (const pos of p.specDecode.perPosition) {
+          const cur = specPosSums.get(pos.position) ?? { sum: 0, cnt: 0 };
+          cur.sum += pos.acceptanceRate;
+          cur.cnt++;
+          specPosSums.set(pos.position, cur);
+        }
+      }
+    }
+
+    const d = p.diag;
+    if (!d) continue;
+    diagPointCount++;
+
+    totalStop += d.deltaStop ?? 0;
+    totalLength += d.deltaLength ?? 0;
+    totalAbort += d.deltaAbort ?? 0;
+    totalError += d.deltaError ?? 0;
+    totalRepetition += d.deltaRepetition ?? 0;
+
+    if (d.avgPromptTokens !== null && d.avgPromptTokens !== undefined) {
+      promptSum += d.avgPromptTokens;
+      promptCnt++;
+    }
+    if (d.promptTokensP95 !== null && d.promptTokensP95 !== undefined) {
+      promptP95Sum += d.promptTokensP95;
+      promptP95Cnt++;
+    }
+    if (d.avgGenTokens !== null && d.avgGenTokens !== undefined) {
+      genSum += d.avgGenTokens;
+      genCnt++;
+    }
+    if (d.genTokensP95 !== null && d.genTokensP95 !== undefined) {
+      genP95Sum += d.genTokensP95;
+      genP95Cnt++;
+    }
+    if (d.avgPrefillKvComputed !== null && d.avgPrefillKvComputed !== undefined) {
+      prefillKvSum += d.avgPrefillKvComputed;
+      prefillKvCnt++;
+    }
+    if (d.avgIterTokens !== null && d.avgIterTokens !== undefined) {
+      iterTokSum += d.avgIterTokens;
+      iterTokCnt++;
+    }
+    if (d.iterStepsPerSec !== undefined) {
+      iterStepsSum += d.iterStepsPerSec;
+      iterStepsCnt++;
+    }
+
+    totalLocalCompute += d.deltaLocalCompute ?? 0;
+    totalLocalCacheHit += d.deltaLocalCacheHit ?? 0;
+    totalExtKvTransfer += d.deltaExtKvTransfer ?? 0;
+    totalToolCalls += d.deltaToolCalls ?? 0;
+    totalToolInvocations += d.deltaToolInvocations ?? 0;
+
+    if ((d.mfuTflopsPerGpu ?? 0) > 0 || (d.mfuReadGBPerSec ?? 0) > 0 || (d.mfuWriteGBPerSec ?? 0) > 0) {
+      mfuTflopsSum += d.mfuTflopsPerGpu ?? 0;
+      mfuReadSum += d.mfuReadGBPerSec ?? 0;
+      mfuWriteSum += d.mfuWriteGBPerSec ?? 0;
+      mfuCnt++;
+    }
+
+    totalHttp2xx += d.deltaHttp2xx ?? 0;
+    totalHttp4xx += d.deltaHttp4xx ?? 0;
+    totalHttp5xx += d.deltaHttp5xx ?? 0;
+    if (d.httpReqPerSec !== undefined) {
+      httpReqSum += d.httpReqPerSec;
+      httpReqCnt++;
+    }
+    if (d.httpDurationP50Ms !== null && d.httpDurationP50Ms !== undefined) {
+      httpP50Sum += d.httpDurationP50Ms;
+      httpP50Cnt++;
+    }
+    if (d.httpDurationP95Ms !== null && d.httpDurationP95Ms !== undefined) {
+      httpP95Sum += d.httpDurationP95Ms;
+      httpP95Cnt++;
+    }
+    httpReqBytesSum += d.httpReqBytesPerSec ?? 0;
+    httpRespBytesSum += d.httpRespBytesPerSec ?? 0;
+
+    if ((d.rssBytes ?? 0) > 0) {
+      rssSum += d.rssBytes ?? 0;
+      rssCnt++;
+    }
+    if (d.cpuPercent !== null && d.cpuPercent !== undefined) {
+      cpuSum += d.cpuPercent;
+      cpuCnt++;
+    }
+    if ((d.maxFds ?? 0) > 0 || (d.openFds ?? 0) > 0) {
+      openFdsSum += d.openFds ?? 0;
+      if ((d.maxFds ?? 0) > maxFds) maxFds = d.maxFds ?? 0;
+      fdsCnt++;
+    }
+    if (d.gcCollectionsPerMin !== undefined) {
+      gcSum += d.gcCollectionsPerMin;
+      gcCnt++;
+    }
+  }
+
+  let specDecode: SpecDecodeSnapshot | null = null;
+  if (specCnt > 0) {
+    const perPosition = Array.from(specPosSums.entries())
+      .sort((a, b) => a[0] - b[0])
+      .map(([position, stat]) => ({
+        position,
+        acceptanceRate: stat.sum / stat.cnt,
+      }));
+    specDecode = {
+      enabled: true,
+      meanAcceptanceLength: specLenSum / specCnt,
+      acceptanceRate: specRateSum / specCnt,
+      draftTokensPerSec: specDraftSum / specCnt,
+      acceptedTokensPerSec: specAccSum / specCnt,
+      perPosition,
+    };
+  }
+
+  const hasHttp =
+    totalHttp2xx + totalHttp4xx + totalHttp5xx > 0 || httpReqCnt > 0 || httpP50Cnt > 0 || httpP95Cnt > 0;
+  const hasProcess = rssCnt > 0 || cpuCnt > 0 || fdsCnt > 0 || gcCnt > 0;
+
+  return {
+    diagPointCount,
+    pointCount: n,
+    spanSec,
+    totalStop,
+    totalLength,
+    totalAbort,
+    totalError,
+    totalRepetition,
+    totalDeltaRequests,
+    avgReqPerSec: reqPerSecCnt > 0 ? reqPerSecSum / reqPerSecCnt : null,
+    avgPromptTokens: promptCnt > 0 ? promptSum / promptCnt : null,
+    promptTokensP95: promptP95Cnt > 0 ? promptP95Sum / promptP95Cnt : null,
+    avgGenTokens: genCnt > 0 ? genSum / genCnt : null,
+    genTokensP95: genP95Cnt > 0 ? genP95Sum / genP95Cnt : null,
+    avgPrefillKvComputed: prefillKvCnt > 0 ? prefillKvSum / prefillKvCnt : null,
+    avgIterTokens: iterTokCnt > 0 ? iterTokSum / iterTokCnt : null,
+    avgIterStepsPerSec: iterStepsCnt > 0 ? iterStepsSum / iterStepsCnt : null,
+    totalLocalCompute,
+    totalLocalCacheHit,
+    totalExtKvTransfer,
+    totalToolCalls,
+    totalToolInvocations,
+    hasMfu: mfuCnt > 0,
+    avgMfuTflops: mfuCnt > 0 ? mfuTflopsSum / mfuCnt : 0,
+    avgMfuReadGB: mfuCnt > 0 ? mfuReadSum / mfuCnt : 0,
+    avgMfuWriteGB: mfuCnt > 0 ? mfuWriteSum / mfuCnt : 0,
+    hasHttp,
+    totalHttp2xx,
+    totalHttp4xx,
+    totalHttp5xx,
+    avgHttpReqPerSec: httpReqCnt > 0 ? httpReqSum / httpReqCnt : null,
+    avgHttpP50Ms: httpP50Cnt > 0 ? httpP50Sum / httpP50Cnt : null,
+    avgHttpP95Ms: httpP95Cnt > 0 ? httpP95Sum / httpP95Cnt : null,
+    avgHttpReqBytesPerSec: diagPointCount > 0 ? httpReqBytesSum / diagPointCount : 0,
+    avgHttpRespBytesPerSec: diagPointCount > 0 ? httpRespBytesSum / diagPointCount : 0,
+    hasProcess,
+    avgRssBytes: rssCnt > 0 ? rssSum / rssCnt : 0,
+    avgCpuPercent: cpuCnt > 0 ? cpuSum / cpuCnt : null,
+    avgOpenFds: fdsCnt > 0 ? openFdsSum / fdsCnt : 0,
+    maxFds,
+    avgGcCollectionsPerMin: gcCnt > 0 ? gcSum / gcCnt : 0,
+    specDecode,
+    peakWaitingCapacity,
+    peakWaitingDeferred,
+    totalDeltaPreemptions,
+  };
 }

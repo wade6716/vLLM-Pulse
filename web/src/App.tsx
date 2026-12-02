@@ -40,6 +40,7 @@ export function App() {
     runtimeInfo,
     sseConnected,
     nowMs,
+    triggerScrapeNow,
     addNode,
     deleteNode,
     updateScrapeSettings,
@@ -209,14 +210,15 @@ export function App() {
         onToggleFullscreen={toggleFullscreen}
         onOpenAddNode={() => setAddModalOpen(true)}
         onCopyMetrics={handleCopyMetrics}
+        onTriggerScrapeNow={() => triggerScrapeNow(activeNodeId)}
       />
 
       {/* 第二区：4 张核心 KPI 脉冲卡 (~18.5%) */}
-      <KpiRow summary={displaySummary} points={points} />
+      <KpiRow summary={displaySummary} points={points} range={range} />
 
       {/* 第三区：视觉主轴 — KV 圆环压力表 (34%) & 主脉搏波形 (66%) (~44.5%) */}
       <section className="h-[44.5%] min-h-0 grid grid-cols-[34fr_66fr] gap-3">
-        <KvPreemptionPanel summary={displaySummary} nowMs={nowMs} />
+        <KvPreemptionPanel summary={displaySummary} points={points} range={range} nowMs={nowMs} />
         <MainPulseChart points={points} preemptions={preemptions} range={range} />
       </section>
 
@@ -227,6 +229,9 @@ export function App() {
           activeNodeId={activeNodeId}
           summary={displaySummary}
           nodes={nodes}
+          points={points}
+          range={range}
+          customRange={customRange}
           preemptions={preemptions}
           onSelectNode={handleSelectNode}
         />

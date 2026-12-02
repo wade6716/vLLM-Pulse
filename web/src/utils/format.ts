@@ -109,6 +109,40 @@ export function formatQps(val: number | undefined | null): string {
   return val.toFixed(2);
 }
 
+/** Converts requests-per-second (QPS) to requests-per-minute (RPM) string for main dashboard display. */
+export function formatRpm(qps: number | undefined | null): string {
+  if (qps === undefined || qps === null || Number.isNaN(qps)) return '--';
+  const rpm = Math.max(0, qps * 60);
+  if (rpm >= 100) return Math.round(rpm).toString();
+  if (rpm >= 10) return rpm.toFixed(1);
+  return rpm.toFixed(1);
+}
+
+/** Estimates per-user output token speed (tok/s/req) from TPOT P50, ITL P50, or genTokPerSec/running. */
+export function computeSingleUserSpeed(
+  pt:
+    | {
+        tpotP50Ms?: number | null;
+        itlP50Ms?: number | null;
+        genTokPerSec?: number;
+        running?: number;
+      }
+    | null
+    | undefined,
+): number | null {
+  if (!pt) return null;
+  if (pt.tpotP50Ms !== null && pt.tpotP50Ms !== undefined && pt.tpotP50Ms > 0) {
+    return 1000 / pt.tpotP50Ms;
+  }
+  if (pt.itlP50Ms !== null && pt.itlP50Ms !== undefined && pt.itlP50Ms > 0) {
+    return 1000 / pt.itlP50Ms;
+  }
+  if (pt.running && pt.running > 0 && pt.genTokPerSec && pt.genTokPerSec > 0) {
+    return pt.genTokPerSec / pt.running;
+  }
+  return null;
+}
+
 export function formatBytesPerSec(bytesPerSec: number | undefined | null): string {
   if (bytesPerSec === undefined || bytesPerSec === null || Number.isNaN(bytesPerSec) || bytesPerSec <= 0) {
     return '0 B/s';

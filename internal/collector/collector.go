@@ -67,6 +67,10 @@ func computeNextScrapeWait(st metrics.ScrapeSettings, active bool, idleSince *ti
 	return "active", activeDur
 }
 
+type wakeRequest struct {
+	done chan struct{}
+}
+
 // Collector manages independent polling goroutines for every configured vLLM target.
 type Collector struct {
 	mu        sync.Mutex
@@ -77,7 +81,7 @@ type Collector struct {
 
 	parentCtx context.Context
 	cancels   map[string]context.CancelFunc
-	wakeChans map[string]chan struct{}
+	wakeChans map[string]chan wakeRequest
 }
 
 // New creates a fixed-interval Collector (adaptive disabled for legacy callers/tests).
@@ -98,7 +102,7 @@ func NewWithSettings(registry *metrics.Registry, settings metrics.ScrapeSettings
 		timeout:   timeout,
 		onPreempt: onPreempt,
 		cancels:   make(map[string]context.CancelFunc),
-		wakeChans: make(map[string]chan struct{}),
+		wakeChans: make(map[string]chan wakeRequest),
 	}
 }
 
@@ -116,11 +120,58 @@ func (c *Collector) UpdateSettings(s metrics.ScrapeSettings) {
 	c.settings = norm
 	for _, ch := range c.wakeChans {
 		select {
-		case ch <- struct{}{}:
+		case ch <- wakeRequest{}:
 		default:
 		}
 	}
 	c.mu.Unlock()
+}
+
+// TriggerNow immediately triggers a scrape for nodeID (or all nodes when nodeID is "" or "all")
+// and waits for completion (bounded by ctx and scrape timeout). Adaptive idle tracking is preserved:
+// active traffic resumes active polling automatically, while still-idle nodes remain in idle mode.
+func (c *Collector) TriggerNow(ctx context.Context, nodeID string) int {
+	c.mu.Lock()
+	targets := make([]chan wakeRequest, 0, len(c.wakeChans))
+	if nodeID == "" || nodeID == "all" {
+		for _, ch := range c.wakeChans {
+			targets = append(targets, ch)
+		}
+	} else if ch, ok := c.wakeChans[nodeID]; ok {
+		targets = append(targets, ch)
+	}
+	c.mu.Unlock()
+
+	if len(targets) == 0 {
+		return 0
+	}
+
+	waitTimeout := c.timeout + 800*time.Millisecond
+	if waitTimeout < 2*time.Second {
+		waitTimeout = 2 * time.Second
+	}
+	waitCtx, cancel := context.WithTimeout(ctx, waitTimeout)
+	defer cancel()
+
+	dones := make([]chan struct{}, 0, len(targets))
+	for _, ch := range targets {
+		done := make(chan struct{})
+		select {
+		case ch <- wakeRequest{done: done}:
+			dones = append(dones, done)
+		default:
+			// Worker already has a pending wake request queued.
+		}
+	}
+
+	for _, done := range dones {
+		select {
+		case <-done:
+		case <-waitCtx.Done():
+			return len(targets)
+		}
+	}
+	return len(targets)
 }
 
 // Start launches independent polling goroutines for all initial nodes.
@@ -170,7 +221,7 @@ func (c *Collector) startWorker(cfg config.NodeConfig) {
 		oldCancel()
 	}
 	workerCtx, cancel := context.WithCancel(parent)
-	wakeCh := make(chan struct{}, 1)
+	wakeCh := make(chan wakeRequest, 2)
 	c.cancels[cfg.ID] = cancel
 	c.wakeChans[cfg.ID] = wakeCh
 	c.mu.Unlock()
@@ -205,7 +256,7 @@ func (c *Collector) startWorker(cfg config.NodeConfig) {
 			case <-timer.C:
 				wait = runTick()
 				timer.Reset(wait)
-			case <-wakeCh:
+			case req := <-wakeCh:
 				if !timer.Stop() {
 					select {
 					case <-timer.C:
@@ -213,6 +264,9 @@ func (c *Collector) startWorker(cfg config.NodeConfig) {
 					}
 				}
 				wait = runTick()
+				if req.done != nil {
+					close(req.done)
+				}
 				timer.Reset(wait)
 			}
 		}

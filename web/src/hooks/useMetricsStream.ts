@@ -24,6 +24,7 @@ interface UseMetricsStreamResult {
   sseConnected: boolean;
   nowMs: number;
   refreshNodes: () => Promise<void>;
+  triggerScrapeNow: (nodeId?: string) => Promise<void>;
   addNode: (payload: { name: string; url: string; headers?: Record<string, string> }) => Promise<NodeSummary>;
   deleteNode: (id: string) => Promise<void>;
   updateScrapeSettings: (settings: ScrapeSettings) => Promise<RuntimeInfo | null>;
@@ -195,6 +196,52 @@ export function useMetricsStream(
             let next: MetricPoint[];
             if (prev.length > 0 && prev[prev.length - 1].ts === minuteBucket) {
               const prevLast = prev[prev.length - 1];
+              const mergedDiag =
+                latest.diag || prevLast.diag
+                  ? {
+                      ...(prevLast.diag ?? {}),
+                      ...(latest.diag ?? {}),
+                      deltaStop:
+                        (prevLast.diag?.deltaStop ?? 0) +
+                        (isNewLowFreqTick ? (latest.diag?.deltaStop ?? 0) : 0),
+                      deltaLength:
+                        (prevLast.diag?.deltaLength ?? 0) +
+                        (isNewLowFreqTick ? (latest.diag?.deltaLength ?? 0) : 0),
+                      deltaAbort:
+                        (prevLast.diag?.deltaAbort ?? 0) +
+                        (isNewLowFreqTick ? (latest.diag?.deltaAbort ?? 0) : 0),
+                      deltaError:
+                        (prevLast.diag?.deltaError ?? 0) +
+                        (isNewLowFreqTick ? (latest.diag?.deltaError ?? 0) : 0),
+                      deltaRepetition:
+                        (prevLast.diag?.deltaRepetition ?? 0) +
+                        (isNewLowFreqTick ? (latest.diag?.deltaRepetition ?? 0) : 0),
+                      deltaLocalCompute:
+                        (prevLast.diag?.deltaLocalCompute ?? 0) +
+                        (isNewLowFreqTick ? (latest.diag?.deltaLocalCompute ?? 0) : 0),
+                      deltaLocalCacheHit:
+                        (prevLast.diag?.deltaLocalCacheHit ?? 0) +
+                        (isNewLowFreqTick ? (latest.diag?.deltaLocalCacheHit ?? 0) : 0),
+                      deltaExtKvTransfer:
+                        (prevLast.diag?.deltaExtKvTransfer ?? 0) +
+                        (isNewLowFreqTick ? (latest.diag?.deltaExtKvTransfer ?? 0) : 0),
+                      deltaToolCalls:
+                        (prevLast.diag?.deltaToolCalls ?? 0) +
+                        (isNewLowFreqTick ? (latest.diag?.deltaToolCalls ?? 0) : 0),
+                      deltaToolInvocations:
+                        (prevLast.diag?.deltaToolInvocations ?? 0) +
+                        (isNewLowFreqTick ? (latest.diag?.deltaToolInvocations ?? 0) : 0),
+                      deltaHttp2xx:
+                        (prevLast.diag?.deltaHttp2xx ?? 0) +
+                        (isNewLowFreqTick ? (latest.diag?.deltaHttp2xx ?? 0) : 0),
+                      deltaHttp4xx:
+                        (prevLast.diag?.deltaHttp4xx ?? 0) +
+                        (isNewLowFreqTick ? (latest.diag?.deltaHttp4xx ?? 0) : 0),
+                      deltaHttp5xx:
+                        (prevLast.diag?.deltaHttp5xx ?? 0) +
+                        (isNewLowFreqTick ? (latest.diag?.deltaHttp5xx ?? 0) : 0),
+                    }
+                  : undefined;
               const bucketPoint: MetricPoint = {
                 ...latest,
                 ts: minuteBucket,
@@ -207,6 +254,7 @@ export function useMetricsStream(
                   latest.maxKvCachePct,
                   latest.kvCachePct,
                 ),
+                diag: mergedDiag,
               };
               next = prev.slice();
               next[next.length - 1] = bucketPoint;
@@ -288,6 +336,41 @@ export function useMetricsStream(
     return null;
   }, []);
 
+  const triggerScrapeNow = useCallback(
+    async (nodeId?: string) => {
+      const target = nodeId ?? activeNodeRef.current ?? 'all';
+      const res = await fetch(`/api/scrape/now?node=${encodeURIComponent(target)}`, {
+        method: 'POST',
+      });
+      if (!res.ok) {
+        const body = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(body.error || '立即刷新指标失败');
+      }
+      const data = (await res.json()) as {
+        nodes?: NodeSummary[];
+        cluster?: NodeSummary;
+        ts?: number;
+      };
+      if (data.nodes) setNodes(data.nodes);
+      if (data.cluster) setClusterSummary(data.cluster);
+      if (data.ts) setNowMs(data.ts);
+
+      const curNode = activeNodeRef.current;
+      const targetSummary =
+        curNode === 'all'
+          ? (data.cluster ?? null)
+          : (data.nodes ?? []).find((n) => n.id === curNode) ?? null;
+      if (targetSummary) {
+        setActiveSummary(targetSummary);
+      }
+
+      if (rangeRef.current !== 'custom') {
+        await fetchSnapshot(curNode, rangeRef.current, customRangeRef.current);
+      }
+    },
+    [fetchSnapshot],
+  );
+
   return {
     nodes,
     clusterSummary,
@@ -301,6 +384,7 @@ export function useMetricsStream(
     sseConnected,
     nowMs,
     refreshNodes,
+    triggerScrapeNow,
     addNode,
     deleteNode,
     updateScrapeSettings,

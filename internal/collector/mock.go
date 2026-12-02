@@ -6,6 +6,7 @@ import (
 	"math"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/wade6716/vllm-pulse/internal/config"
@@ -94,6 +95,11 @@ func MockNodes() []config.NodeConfig {
 	}
 }
 
+type mockTriggerReq struct {
+	nodeID string
+	done   chan int
+}
+
 // MockRunner emits realistic Prometheus exposition metrics for 3 simulated vLLM nodes
 // and feeds them through the exact same promparse -> MetricEngine -> RingBuffer pipeline.
 type MockRunner struct {
@@ -103,6 +109,8 @@ type MockRunner struct {
 	onPreempt PreemptionSink
 	states    []*mockNodeState
 	wakeCh    chan struct{}
+	triggerCh chan mockTriggerReq
+	running   atomic.Bool
 }
 
 // NewMockRunner creates a MockRunner with fixed-interval scraping and pre-warms 120 seconds of history.
@@ -241,6 +249,7 @@ func NewMockRunnerWithSettings(registry *metrics.Registry, settings metrics.Scra
 		onPreempt: onPreempt,
 		states:    states,
 		wakeCh:    make(chan struct{}, 1),
+		triggerCh: make(chan mockTriggerReq, 4),
 	}
 	mr.warmup(120)
 	return mr
@@ -265,6 +274,40 @@ func (m *MockRunner) UpdateSettings(s metrics.ScrapeSettings) {
 	}
 }
 
+// TriggerNow immediately steps the target mock node (or all nodes when nodeID is "" or "all")
+// while preserving adaptive idle state semantics.
+func (m *MockRunner) TriggerNow(ctx context.Context, nodeID string) int {
+	if !m.running.Load() {
+		now := time.Now()
+		count := 0
+		for idx, s := range m.states {
+			if nodeID != "" && nodeID != "all" && s.cfg.ID != nodeID {
+				continue
+			}
+			m.stepNodeAt(idx, now, true)
+			count++
+		}
+		return count
+	}
+
+	done := make(chan int, 1)
+	waitCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+
+	select {
+	case m.triggerCh <- mockTriggerReq{nodeID: nodeID, done: done}:
+	case <-waitCtx.Done():
+		return 0
+	}
+
+	select {
+	case n := <-done:
+		return n
+	case <-waitCtx.Done():
+		return 0
+	}
+}
+
 func (m *MockRunner) warmup(seconds int) {
 	now := time.Now().Truncate(time.Second)
 	for i := seconds; i >= 1; i-- {
@@ -277,6 +320,9 @@ func (m *MockRunner) warmup(seconds int) {
 
 // Start runs the adaptive per-node mock loop until ctx is cancelled.
 func (m *MockRunner) Start(ctx context.Context) {
+	m.running.Store(true)
+	defer m.running.Store(false)
+
 	n := len(m.states)
 	nextDue := make([]time.Time, n)
 	idleSince := make([]time.Time, n)
@@ -292,6 +338,25 @@ func (m *MockRunner) Start(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			return
+		case req := <-m.triggerCh:
+			st := m.Settings()
+			now := time.Now()
+			count := 0
+			for idx, s := range m.states {
+				if req.nodeID != "" && req.nodeID != "all" && s.cfg.ID != req.nodeID {
+					continue
+				}
+				m.stepNodeAt(idx, now, true)
+				eng, ok := m.registry.Get(s.cfg.ID)
+				active := ok && eng.LastTickActive()
+				mode, wait := computeNextScrapeWait(st, active, &idleSince[idx], now)
+				if ok {
+					eng.SetScrapeState(mode, wait.Milliseconds())
+				}
+				nextDue[idx] = now.Add(wait)
+				count++
+			}
+			req.done <- count
 		case <-m.wakeCh:
 			st := m.Settings()
 			now := time.Now()

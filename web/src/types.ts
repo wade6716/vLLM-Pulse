@@ -12,6 +12,42 @@ export interface SpecDecodeSnapshot {
   perPosition?: SpecDecodePosRate[];
 }
 
+export interface DiagSnapshot {
+  deltaStop?: number;
+  deltaLength?: number;
+  deltaAbort?: number;
+  deltaError?: number;
+  deltaRepetition?: number;
+  avgPromptTokens?: number | null;
+  promptTokensP95?: number | null;
+  avgGenTokens?: number | null;
+  genTokensP95?: number | null;
+  avgPrefillKvComputed?: number | null;
+  avgIterTokens?: number | null;
+  iterStepsPerSec?: number;
+  deltaLocalCompute?: number;
+  deltaLocalCacheHit?: number;
+  deltaExtKvTransfer?: number;
+  deltaToolCalls?: number;
+  deltaToolInvocations?: number;
+  mfuTflopsPerGpu?: number;
+  mfuReadGBPerSec?: number;
+  mfuWriteGBPerSec?: number;
+  deltaHttp2xx?: number;
+  deltaHttp4xx?: number;
+  deltaHttp5xx?: number;
+  httpReqPerSec?: number;
+  httpDurationP50Ms?: number | null;
+  httpDurationP95Ms?: number | null;
+  httpReqBytesPerSec?: number;
+  httpRespBytesPerSec?: number;
+  rssBytes?: number;
+  cpuPercent?: number | null;
+  openFds?: number;
+  maxFds?: number;
+  gcCollectionsPerMin?: number;
+}
+
 export interface MetricPoint {
   ts: number;
   genTokPerSec: number;
@@ -47,6 +83,7 @@ export interface MetricPoint {
   inferenceP50Ms?: number | null;
   inferenceP95Ms?: number | null;
   specDecode?: SpecDecodeSnapshot;
+  diag?: DiagSnapshot;
 }
 
 export interface EngineSleepState {

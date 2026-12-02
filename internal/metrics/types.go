@@ -16,6 +16,54 @@ type SpecDecodeSnapshot struct {
 	PerPosition          []SpecDecodePosRate `json:"perPosition"`
 }
 
+// DiagSnapshot stores compact per-tick / 1-minute diagnostic telemetry for historical replay.
+type DiagSnapshot struct {
+	// Request finish reasons (per-tick / per-minute deltas)
+	DeltaStop       float64 `json:"deltaStop,omitempty"`
+	DeltaLength     float64 `json:"deltaLength,omitempty"`
+	DeltaAbort      float64 `json:"deltaAbort,omitempty"`
+	DeltaError      float64 `json:"deltaError,omitempty"`
+	DeltaRepetition float64 `json:"deltaRepetition,omitempty"`
+
+	// Workload & Step Batch
+	AvgPromptTokens      *float64 `json:"avgPromptTokens,omitempty"`
+	PromptTokensP95      *float64 `json:"promptTokensP95,omitempty"`
+	AvgGenTokens         *float64 `json:"avgGenTokens,omitempty"`
+	GenTokensP95         *float64 `json:"genTokensP95,omitempty"`
+	AvgPrefillKvComputed *float64 `json:"avgPrefillKvComputed,omitempty"`
+	AvgIterTokens        *float64 `json:"avgIterTokens,omitempty"`
+	IterStepsPerSec      float64  `json:"iterStepsPerSec,omitempty"`
+
+	// Prompt sources & Tool calls (per-tick / per-minute deltas)
+	DeltaLocalCompute    float64 `json:"deltaLocalCompute,omitempty"`
+	DeltaLocalCacheHit   float64 `json:"deltaLocalCacheHit,omitempty"`
+	DeltaExtKvTransfer   float64 `json:"deltaExtKvTransfer,omitempty"`
+	DeltaToolCalls       float64 `json:"deltaToolCalls,omitempty"`
+	DeltaToolInvocations float64 `json:"deltaToolInvocations,omitempty"`
+
+	// MFU (populated when vLLM reports non-zero MFU estimates)
+	MfuTflopsPerGpu  float64 `json:"mfuTflopsPerGpu,omitempty"`
+	MfuReadGBPerSec  float64 `json:"mfuReadGBPerSec,omitempty"`
+	MfuWriteGBPerSec float64 `json:"mfuWriteGBPerSec,omitempty"`
+
+	// HTTP API Gateway
+	DeltaHttp2xx        float64  `json:"deltaHttp2xx,omitempty"`
+	DeltaHttp4xx        float64  `json:"deltaHttp4xx,omitempty"`
+	DeltaHttp5xx        float64  `json:"deltaHttp5xx,omitempty"`
+	HttpReqPerSec       float64  `json:"httpReqPerSec,omitempty"`
+	HttpDurationP50Ms   *float64 `json:"httpDurationP50Ms,omitempty"`
+	HttpDurationP95Ms   *float64 `json:"httpDurationP95Ms,omitempty"`
+	HttpReqBytesPerSec  float64  `json:"httpReqBytesPerSec,omitempty"`
+	HttpRespBytesPerSec float64  `json:"httpRespBytesPerSec,omitempty"`
+
+	// OS Process & Python Runtime
+	RssBytes            float64  `json:"rssBytes,omitempty"`
+	CpuPercent          *float64 `json:"cpuPercent,omitempty"`
+	OpenFds             float64  `json:"openFds,omitempty"`
+	MaxFds              float64  `json:"maxFds,omitempty"`
+	GcCollectionsPerMin float64  `json:"gcCollectionsPerMin,omitempty"`
+}
+
 // MetricPoint is a single time-series point delivered to the frontend.
 type MetricPoint struct {
 	TimestampMs        int64               `json:"ts"`
@@ -52,6 +100,7 @@ type MetricPoint struct {
 	InferenceP50Ms     *float64            `json:"inferenceP50Ms,omitempty"`
 	InferenceP95Ms     *float64            `json:"inferenceP95Ms,omitempty"`
 	SpecDecode         *SpecDecodeSnapshot `json:"specDecode,omitempty"`
+	Diag               *DiagSnapshot       `json:"diag,omitempty"`
 }
 
 // EngineSleepState tracks vLLM engine sleep mode status.

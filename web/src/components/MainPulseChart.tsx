@@ -6,8 +6,9 @@ import {
   findBucketAt,
   findNearestPoint,
   smoothKvSeries,
+  smoothNullableSeries,
 } from '../utils/chartSeries';
-import { formatTimeAxis, formatTimeClock } from '../utils/format';
+import { formatRpm, formatTimeAxis, formatTimeClock } from '../utils/format';
 import { EChartBox } from './EChartBox';
 import { InfoTip } from './InfoTip';
 
@@ -21,7 +22,9 @@ interface SeriesVisibility {
   gen: boolean;
   prompt: boolean;
   kv: boolean;
-  qps: boolean;
+  prefix: boolean;
+  rpm: boolean;
+  concurrency: boolean;
   preemptions: boolean;
 }
 
@@ -52,7 +55,9 @@ export function MainPulseChart({ points, preemptions, range }: MainPulseChartPro
     gen: true,
     prompt: true,
     kv: true,
-    qps: false,
+    prefix: false,
+    rpm: false,
+    concurrency: false,
     preemptions: true,
   });
 
@@ -61,12 +66,22 @@ export function MainPulseChart({ points, preemptions, range }: MainPulseChartPro
   };
 
   const kvSmoothed = useMemo(() => smoothKvSeries(points), [points]);
+  const prefixSmoothed = useMemo(
+    () =>
+      smoothNullableSeries(
+        points,
+        (p) => (p.prefixCacheIdle ? null : p.prefixCacheHitRate),
+        { min: 0, max: 100 },
+      ),
+    [points],
+  );
   const preemptSummary = useMemo(
     () => bucketPreemptions(points, preemptions, range),
     [points, preemptions, range],
   );
 
-  const hasMain = visible.gen || visible.prompt || visible.kv || visible.qps;
+  const hasMain =
+    visible.gen || visible.prompt || visible.kv || visible.prefix || visible.rpm || visible.concurrency;
   const showPreemptPane = visible.preemptions;
   const dualPane = hasMain && showPreemptPane;
   const allHidden = !hasMain && !showPreemptPane;
@@ -79,11 +94,14 @@ export function MainPulseChart({ points, preemptions, range }: MainPulseChartPro
     const genSeries = points.map((p) => [p.ts, p.genTokPerSec]);
     const promptSeries = points.map((p) => [p.ts, p.promptTokPerSec]);
     const kvSeries = kvSmoothed.map(([ts, smoothed]) => [ts, smoothed]);
-    const qpsSeries = points.map((p) => [p.ts, p.reqPerSec ?? 0]);
+    const rpmSeries = points.map((p) => [p.ts, Number(((p.reqPerSec ?? 0) * 60).toFixed(2))]);
+    const runningSeries = points.map((p) => [p.ts, p.running]);
+    const waitingSeries = points.map((p) => [p.ts, p.waiting]);
 
     const showThroughputAxis = visible.gen || visible.prompt;
+    const showPctAxis = visible.kv || visible.prefix;
     const gridLeft = showThroughputAxis || showPreemptPane ? 50 : 20;
-    const gridRight = visible.kv ? 46 : 18;
+    const gridRight = showPctAxis ? 46 : 18;
     const hasAxisBounds = points.length > 0 && preemptSummary.axisMax > preemptSummary.axisMin;
     const axisMin = hasAxisBounds ? preemptSummary.axisMin : undefined;
     const axisMax = hasAxisBounds ? preemptSummary.axisMax : undefined;
@@ -145,6 +163,9 @@ export function MainPulseChart({ points, preemptions, range }: MainPulseChartPro
           },
         ];
 
+    const pctAxisName =
+      visible.kv && visible.prefix ? 'KV / 命中 %' : visible.prefix ? '命中 %' : 'KV %';
+
     const yAxes: echarts.YAXisComponentOption[] = [];
     if (hasMain) {
       yAxes.push(
@@ -163,8 +184,8 @@ export function MainPulseChart({ points, preemptions, range }: MainPulseChartPro
         {
           type: 'value',
           gridIndex: 0,
-          show: visible.kv,
-          name: 'KV %',
+          show: showPctAxis,
+          name: pctAxisName,
           nameTextStyle: { color: 'rgba(235, 235, 245, 0.35)', fontSize: 10, align: 'left' },
           min: 0,
           max: 100,
@@ -180,12 +201,19 @@ export function MainPulseChart({ points, preemptions, range }: MainPulseChartPro
           show: false,
           min: 0,
         },
+        {
+          type: 'value',
+          gridIndex: 0,
+          show: false,
+          min: 0,
+          minInterval: 1,
+        },
       );
     }
 
     const preemptGridIdx = dualPane ? 1 : 0;
     const preemptXAxisIdx = dualPane ? 1 : 0;
-    const preemptYAxisIdx = hasMain ? 3 : 0;
+    const preemptYAxisIdx = hasMain ? 4 : 0;
 
     if (showPreemptPane) {
       const { maxBucketCount, bucketLabel } = preemptSummary;
@@ -335,13 +363,30 @@ export function MainPulseChart({ points, preemptions, range }: MainPulseChartPro
       });
     }
 
-    if (visible.qps) {
+    if (visible.prefix) {
       seriesList.push({
-        name: '请求 QPS',
+        name: 'Prefix 命中率',
+        type: 'line',
+        xAxisIndex: 0,
+        yAxisIndex: 1,
+        data: prefixSmoothed,
+        showSymbol: false,
+        connectNulls: false,
+        smooth: 0.28,
+        smoothMonotone: 'x',
+        clip: false,
+        itemStyle: { color: '#5AC8FA' },
+        lineStyle: { width: 2, color: '#5AC8FA', cap: 'round', join: 'round' },
+      });
+    }
+
+    if (visible.rpm) {
+      seriesList.push({
+        name: '请求速率',
         type: 'line',
         xAxisIndex: 0,
         yAxisIndex: 2,
-        data: qpsSeries,
+        data: rpmSeries,
         showSymbol: false,
         smooth: 0.25,
         smoothMonotone: 'x',
@@ -349,6 +394,37 @@ export function MainPulseChart({ points, preemptions, range }: MainPulseChartPro
         itemStyle: { color: '#BF5AF2' },
         lineStyle: { width: 1.8, color: '#BF5AF2', cap: 'round', join: 'round' },
       });
+    }
+
+    if (visible.concurrency) {
+      seriesList.push(
+        {
+          name: '运行中请求',
+          type: 'line',
+          xAxisIndex: 0,
+          yAxisIndex: 3,
+          data: runningSeries,
+          showSymbol: false,
+          smooth: 0.25,
+          smoothMonotone: 'x',
+          clip: false,
+          itemStyle: { color: '#FFD60A' },
+          lineStyle: { width: 1.8, color: '#FFD60A', cap: 'round', join: 'round' },
+        },
+        {
+          name: '排队请求',
+          type: 'line',
+          xAxisIndex: 0,
+          yAxisIndex: 3,
+          data: waitingSeries,
+          showSymbol: false,
+          smooth: 0.25,
+          smoothMonotone: 'x',
+          clip: false,
+          itemStyle: { color: '#FF6961' },
+          lineStyle: { width: 1.5, color: '#FF6961', type: 'dashed', cap: 'round', join: 'round' },
+        },
+      );
     }
 
     if (showPreemptPane) {
@@ -466,10 +542,26 @@ export function MainPulseChart({ points, preemptions, range }: MainPulseChartPro
                 <span style="font-variant-numeric:tabular-nums;font-weight:600;color:#F5F5F7">${nearestPt.kvCachePct.toFixed(1)}%${peakSuffix}</span>
               </div>`;
             }
-            if (visible.qps) {
+            if (visible.prefix) {
+              const prefixText =
+                nearestPt.prefixCacheIdle || nearestPt.prefixCacheHitRate === null
+                  ? '空闲'
+                  : `${nearestPt.prefixCacheHitRate.toFixed(1)}%`;
               html += `<div style="display:flex;justify-content:space-between;align-items:center;gap:16px;margin:2px 0">
-                <span style="color:rgba(245,245,247,0.85)"><span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:#BF5AF2;margin-right:7px"></span>请求 QPS</span>
-                <span style="font-variant-numeric:tabular-nums;font-weight:600;color:#F5F5F7">${(nearestPt.reqPerSec ?? 0).toFixed(2)} req/s</span>
+                <span style="color:rgba(245,245,247,0.85)"><span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:#5AC8FA;margin-right:7px"></span>Prefix 命中率</span>
+                <span style="font-variant-numeric:tabular-nums;font-weight:600;color:#F5F5F7">${prefixText}</span>
+              </div>`;
+            }
+            if (visible.rpm) {
+              html += `<div style="display:flex;justify-content:space-between;align-items:center;gap:16px;margin:2px 0">
+                <span style="color:rgba(245,245,247,0.85)"><span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:#BF5AF2;margin-right:7px"></span>请求速率</span>
+                <span style="font-variant-numeric:tabular-nums;font-weight:600;color:#F5F5F7">${formatRpm(nearestPt.reqPerSec ?? 0)} req/min</span>
+              </div>`;
+            }
+            if (visible.concurrency) {
+              html += `<div style="display:flex;justify-content:space-between;align-items:center;gap:16px;margin:2px 0">
+                <span style="color:rgba(245,245,247,0.85)"><span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:#FFD60A;margin-right:7px"></span>并发 / 排队</span>
+                <span style="font-variant-numeric:tabular-nums;font-weight:600;color:#F5F5F7">运行 ${Math.round(nearestPt.running)} · 排队 ${Math.round(nearestPt.waiting)}</span>
               </div>`;
             }
           }
@@ -518,6 +610,7 @@ export function MainPulseChart({ points, preemptions, range }: MainPulseChartPro
     kvSmoothed,
     points,
     preemptSummary,
+    prefixSmoothed,
     showPreemptPane,
     spanMs,
     visible,
@@ -533,7 +626,9 @@ export function MainPulseChart({ points, preemptions, range }: MainPulseChartPro
     { key: 'gen', label: '生成吞吐', dotClass: 'bg-[#30D158]' },
     { key: 'prompt', label: '提示词吞吐', dotClass: 'bg-[#0A84FF]' },
     { key: 'kv', label: 'KV 使用率', dotClass: 'bg-[#FF9F0A]' },
-    { key: 'qps', label: '请求 QPS', dotClass: 'bg-[#BF5AF2]' },
+    { key: 'prefix', label: 'Prefix 命中', dotClass: 'bg-[#5AC8FA]' },
+    { key: 'rpm', label: '请求速率', dotClass: 'bg-[#BF5AF2]' },
+    { key: 'concurrency', label: '并发/排队', dotClass: 'bg-[#FFD60A]' },
     { key: 'preemptions', label: '抢占频率', dotClass: 'bg-[#FF453A]', isBars: true },
   ];
 
@@ -545,54 +640,50 @@ export function MainPulseChart({ points, preemptions, range }: MainPulseChartPro
             吞吐与 KV 压力主脉搏
           </span>
           <InfoTip
-            title="吞吐、KV 曲线与抢占频率关联波形"
-            formula="上区：吞吐 (tok/s) + 平滑 KV (%) · 下区：分桶抢占频率 (次/桶)"
-            description="KV 使用率采用连续实线与自适应高斯降噪（悬停浮层保留未平滑原始精确值，85% 以上标记高危区）；下方独立泳道按时间窗口自动分桶统计抢占次数与峰值，避免高负载风暴下红线遮挡曲线。点击右上角图例可独立开关任意指标。"
+            title="吞吐、KV、Prefix 缓存与并发关联波形"
+            formula="上区：吞吐 (tok/s) + 平滑 KV / Prefix (%) + RPM / 并发 · 下区：分桶抢占频率"
+            description="KV 使用率与 Prefix 命中率复用右侧百分比轴并采用自适应高斯降噪（悬停浮层保留未平滑原始精确值）；可一键叠加「请求速率 (req/min)」与「并发/排队」对照系统拐点。下方独立泳道按窗口自动分桶统计抢占次数。"
           />
-          <span className="text-[11px] text-white/35 ml-1 truncate">点击图例可开关指标</span>
-        </div>
-
-        <div className="flex items-center gap-2 shrink-0">
           {preemptSummary.totalCount > 0 && (
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#FF453A]/15 border border-[#FF453A]/30 text-[#FF6961] text-[11px] font-medium tabular-nums">
+            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#FF453A]/15 border border-[#FF453A]/30 text-[#FF6961] text-[10px] font-medium tabular-nums shrink-0">
               <span className="w-1.5 h-1.5 rounded-full bg-[#FF453A]" />
-              窗内抢占 {Math.round(preemptSummary.totalCount)} 次 · {formatRatePerMin(preemptSummary.ratePerMin)}
+              抢占 {Math.round(preemptSummary.totalCount)} 次 · {formatRatePerMin(preemptSummary.ratePerMin)}
             </span>
           )}
+        </div>
 
-          <div
-            className="flex items-center gap-1.5 text-[11px] shrink-0 select-none"
-            role="group"
-            aria-label="波形指标开关"
-          >
-            {toggles.map((item) => {
-              const active = visible[item.key];
-              return (
-                <button
-                  key={item.key}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => toggleSeries(item.key)}
-                  className={`flex items-center gap-1.5 px-2 py-0.5 rounded-full border transition-all cursor-pointer ${
-                    active
-                      ? 'bg-white/[0.07] border-white/[0.12] text-white/85 hover:bg-white/[0.12]'
-                      : 'bg-transparent border-white/[0.04] text-white/30 opacity-50 hover:opacity-80'
-                  }`}
-                >
-                  {item.isBars ? (
-                    <span className="inline-flex items-end gap-[1.5px] h-2.5" aria-hidden="true">
-                      <span className={`w-[2px] h-1.5 rounded-[1px] ${item.dotClass}`} />
-                      <span className={`w-[2px] h-2.5 rounded-[1px] ${item.dotClass}`} />
-                      <span className={`w-[2px] h-1 rounded-[1px] ${item.dotClass}`} />
-                    </span>
-                  ) : (
-                    <span className={`w-2 h-2 rounded-full ${item.dotClass}`} />
-                  )}
-                  <span>{item.label}</span>
-                </button>
-              );
-            })}
-          </div>
+        <div
+          className="flex items-center gap-1 text-[10px] shrink-0 select-none flex-wrap justify-end"
+          role="group"
+          aria-label="波形指标开关"
+        >
+          {toggles.map((item) => {
+            const active = visible[item.key];
+            return (
+              <button
+                key={item.key}
+                type="button"
+                aria-pressed={active}
+                onClick={() => toggleSeries(item.key)}
+                className={`flex items-center gap-1 px-1.5 py-0.5 rounded-full border transition-all cursor-pointer ${
+                  active
+                    ? 'bg-white/[0.07] border-white/[0.12] text-white/85 hover:bg-white/[0.12]'
+                    : 'bg-transparent border-white/[0.04] text-white/30 opacity-50 hover:opacity-80'
+                }`}
+              >
+                {item.isBars ? (
+                  <span className="inline-flex items-end gap-[1.5px] h-2.5" aria-hidden="true">
+                    <span className={`w-[2px] h-1.5 rounded-[1px] ${item.dotClass}`} />
+                    <span className={`w-[2px] h-2.5 rounded-[1px] ${item.dotClass}`} />
+                    <span className={`w-[2px] h-1 rounded-[1px] ${item.dotClass}`} />
+                  </span>
+                ) : (
+                  <span className={`w-1.5 h-1.5 rounded-full ${item.dotClass}`} />
+                )}
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
         </div>
       </div>
 

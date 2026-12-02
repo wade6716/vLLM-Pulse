@@ -10,6 +10,7 @@ import {
   Minimize2,
   Moon,
   Plus,
+  RefreshCw,
   ShieldAlert,
   Tv,
   X,
@@ -44,6 +45,7 @@ interface TopBarProps {
   onToggleFullscreen: () => void;
   onOpenAddNode: () => void;
   onCopyMetrics: () => Promise<void>;
+  onTriggerScrapeNow: () => Promise<void>;
 }
 
 const TIME_RANGES: ReadonlyArray<{ id: Exclude<TimeRange, 'custom'>; label: string }> = [
@@ -81,10 +83,12 @@ export function TopBar({
   onToggleFullscreen,
   onOpenAddNode,
   onCopyMetrics,
+  onTriggerScrapeNow,
 }: TopBarProps) {
   const isOnline = summary?.status === 'ONLINE' && sseConnected;
   const scrapeMs = summary?.scrapeDurationMs ?? 0;
   const [copyState, setCopyState] = useState<'idle' | 'copying' | 'copied' | 'error'>('idle');
+  const [refreshing, setRefreshing] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -94,6 +98,18 @@ export function TopBar({
       }
     };
   }, []);
+
+  const handleRefreshNow = async () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      await onTriggerScrapeNow();
+    } catch {
+      // Ignore transient network errors; SSE keeps recovering
+    } finally {
+      window.setTimeout(() => setRefreshing(false), 350);
+    }
+  };
 
   const handleCopyClick = async () => {
     if (copyState === 'copying') return;
@@ -298,8 +314,26 @@ export function TopBar({
           <InfoTip
             title="采集频率、自适应策略与历史存储"
             formula={`活跃 ${scrapeIntervalLabel} · 当前 ${isIdleMode ? `节能 ${effectiveIntervalLabel}` : effectiveIntervalLabel} · 保存 ${retentionLabel}`}
-            description={`单次 GET /metrics 耗时 ${scrapeMs}ms。${adaptiveSummaryText}。点击左侧状态胶囊可在线调整间隔。存储状态：${storageText}。`}
+            description={`单次 GET /metrics 耗时 ${scrapeMs}ms。${adaptiveSummaryText}。点击左侧状态胶囊可在线调整间隔，右侧刷新按钮可在节能模式下随时手动触发一次即时抓取。存储状态：${storageText}。`}
           />
+          <button
+            type="button"
+            onClick={handleRefreshNow}
+            disabled={refreshing}
+            aria-label="立即刷新指标"
+            title={
+              isIdleMode
+                ? '节能模式中：点击立即抓取一次 /metrics（仍空闲时保持节能，有请求自动恢复活跃频率）'
+                : '立即触发一次 /metrics 采集刷新'
+            }
+            className={`ml-0.5 p-1 rounded-lg border transition-all cursor-pointer select-none disabled:opacity-60 ${
+              isIdleMode
+                ? 'bg-[#5AC8FA]/18 hover:bg-[#5AC8FA]/30 text-[#64D2FF] border-[#5AC8FA]/40'
+                : 'bg-white/[0.04] hover:bg-white/[0.12] text-white/65 hover:text-[#F5F5F7] border-white/[0.07]'
+            }`}
+          >
+            <RefreshCw className={`w-3 h-3 ${refreshing ? 'animate-spin' : ''}`} />
+          </button>
         </div>
 
         <div className="apple-segmented flex items-center select-none" role="group" aria-label="时间区间选择">

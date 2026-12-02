@@ -41,6 +41,11 @@ func (h *SSEHub) RecordPreemption(ev metrics.PreemptionEvent) {
 	h.mu.Unlock()
 }
 
+// BroadcastNow immediately pushes a fresh StreamFrame to all connected SSE clients.
+func (h *SSEHub) BroadcastNow() {
+	h.broadcastFrame(time.Now().UnixMilli())
+}
+
 // Start runs the 1 Hz broadcast loop until ctx is cancelled.
 func (h *SSEHub) Start(ctx context.Context) {
 	ticker := time.NewTicker(h.interval)

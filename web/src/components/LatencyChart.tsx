@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react';
 import type * as echarts from 'echarts';
 import type { MetricPoint, NodeSummary, TimeRange } from '../types';
-import { formatMs, formatTimeAxis } from '../utils/format';
+import { findNearestPoint, smoothNullableSeries, summarizeValues } from '../utils/chartSeries';
+import { formatMs, formatTimeAxis, formatTimeClock } from '../utils/format';
 import { EChartBox } from './EChartBox';
 import { InfoTip } from './InfoTip';
 
@@ -13,7 +14,15 @@ interface LatencyChartProps {
 
 type LatencyMode = 'ttft_itl' | 'stages' | 'e2e';
 
-export function LatencyChart({ summary, points }: LatencyChartProps) {
+function tooltipRow(color: string, label: string, valueText: string): string {
+  return `<div style="display:flex;justify-content:space-between;align-items:center;gap:14px;margin:2px 0">
+    <span style="color:rgba(245,245,247,0.85)"><span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:${color};margin-right:7px"></span>${label}</span>
+    <span style="font-variant-numeric:tabular-nums;font-weight:600;color:#F5F5F7">${valueText}</span>
+  </div>`;
+}
+
+export function LatencyChart({ summary, points, range }: LatencyChartProps) {
+  const isHistory = range === 'custom';
   const spanMs = points.length > 1 ? points[points.length - 1].ts - points[0].ts : 0;
   const latest = summary?.latest ?? (points.length > 0 ? points[points.length - 1] : null);
   const [mode, setMode] = useState<LatencyMode>('ttft_itl');
@@ -27,10 +36,58 @@ export function LatencyChart({ summary, points }: LatencyChartProps) {
     [latest?.tpotP50Ms, points],
   );
 
+  // History-mode summary averages for top pill synchronization
+  const rangeLatencyStats = useMemo(() => {
+    if (!isHistory) return null;
+    return {
+      ttftP50: summarizeValues(points.map((p) => p.ttftP50Ms)).avg,
+      ttftP95: summarizeValues(points.map((p) => p.ttftP95Ms)).avg,
+      itlP50: summarizeValues(points.map((p) => p.itlP50Ms)).avg,
+      itlP95: summarizeValues(points.map((p) => p.itlP95Ms)).avg,
+      tpotP50: summarizeValues(points.map((p) => p.tpotP50Ms)).avg,
+      tpotP95: summarizeValues(points.map((p) => p.tpotP95Ms)).avg,
+      queueP50: summarizeValues(points.map((p) => p.queueP50Ms)).avg,
+      queueP95: summarizeValues(points.map((p) => p.queueP95Ms)).avg,
+      prefillP50: summarizeValues(points.map((p) => p.prefillP50Ms)).avg,
+      prefillP95: summarizeValues(points.map((p) => p.prefillP95Ms)).avg,
+      decodeP50: summarizeValues(points.map((p) => p.decodeP50Ms)).avg,
+      decodeP95: summarizeValues(points.map((p) => p.decodeP95Ms)).avg,
+      e2eP50: summarizeValues(points.map((p) => p.e2eP50Ms)).avg,
+      e2eP95: summarizeValues(points.map((p) => p.e2eP95Ms)).avg,
+      httpP95: summarizeValues(points.map((p) => p.diag?.httpDurationP95Ms)).avg,
+    };
+  }, [isHistory, points]);
+
+  const smoothed = useMemo(() => {
+    if (mode === 'stages') {
+      const isP95 = stageQuantile === 'p95';
+      return {
+        q: smoothNullableSeries(points, (p) => (isP95 ? p.queueP95Ms : p.queueP50Ms), { min: 0 }),
+        p: smoothNullableSeries(points, (p) => (isP95 ? p.prefillP95Ms : p.prefillP50Ms), { min: 0 }),
+        d: smoothNullableSeries(points, (p) => (isP95 ? p.decodeP95Ms : p.decodeP50Ms), { min: 0 }),
+      };
+    }
+    if (mode === 'e2e') {
+      return {
+        e50: smoothNullableSeries(points, (p) => p.e2eP50Ms, { min: 0 }),
+        e95: smoothNullableSeries(points, (p) => p.e2eP95Ms, { min: 0 }),
+        inf50: smoothNullableSeries(points, (p) => p.inferenceP50Ms, { min: 0 }),
+      };
+    }
+    return {
+      ttft50: smoothNullableSeries(points, (p) => p.ttftP50Ms, { min: 0 }),
+      ttft95: smoothNullableSeries(points, (p) => p.ttftP95Ms, { min: 0 }),
+      itl50: smoothNullableSeries(points, (p) => p.itlP50Ms, { min: 0 }),
+      itl95: smoothNullableSeries(points, (p) => p.itlP95Ms, { min: 0 }),
+      tpot50: smoothNullableSeries(points, (p) => p.tpotP50Ms, { min: 0 }),
+      tpot95: smoothNullableSeries(points, (p) => p.tpotP95Ms, { min: 0 }),
+    };
+  }, [points, mode, stageQuantile]);
+
   const option = useMemo<echarts.EChartsOption>(() => {
     const baseAxis = {
       type: 'time' as const,
-      boundaryGap: false,
+      boundaryGap: [0, 0] as [number, number],
       axisLine: { show: false },
       axisTick: { show: false },
       axisLabel: {
@@ -39,6 +96,51 @@ export function LatencyChart({ summary, points }: LatencyChartProps) {
         formatter: (val: number) => formatTimeAxis(val, spanMs),
       },
     };
+
+    const tooltipFormatter = (params: unknown) => {
+      const list = Array.isArray(params) ? params : [];
+      if (list.length === 0) return '';
+      const first = list[0] as { axisValue?: number; value?: [number, number | null] };
+      const ts =
+        typeof first?.axisValue === 'number' ? first.axisValue : (first?.value?.[0] ?? 0);
+      const pt = findNearestPoint(points, ts);
+      const displayTs = pt ? pt.ts : ts;
+      const timeStr = formatTimeClock(displayTs, true);
+      let html = `<div style="font-weight:600;margin-bottom:6px;color:rgba(235,235,245,0.65);font-size:11px">${timeStr}</div>`;
+
+      if (!pt) return html;
+
+      if (mode === 'stages') {
+        const isP95 = stageQuantile === 'p95';
+        const qTag = isP95 ? 'P95' : 'P50';
+        html += tooltipRow('#FF9F0A', `排队 Queue ${qTag}`, formatMs(isP95 ? pt.queueP95Ms : pt.queueP50Ms));
+        html += tooltipRow('#0A84FF', `预填充 Prefill ${qTag}`, formatMs(isP95 ? pt.prefillP95Ms : pt.prefillP50Ms));
+        html += tooltipRow('#30D158', `解码 Decode ${qTag}`, formatMs(isP95 ? pt.decodeP95Ms : pt.decodeP50Ms));
+        return html;
+      }
+
+      if (mode === 'e2e') {
+        html += tooltipRow('#64D2FF', 'E2E 端到端 P50', formatMs(pt.e2eP50Ms));
+        html += tooltipRow('#FF453A', 'E2E 端到端 P95', formatMs(pt.e2eP95Ms));
+        html += tooltipRow('#30D158', 'RUNNING 推理 P50', formatMs(pt.inferenceP50Ms));
+        return html;
+      }
+
+      if (visible.ttft) {
+        html += tooltipRow('#64D2FF', 'TTFT 首字 P50', formatMs(pt.ttftP50Ms));
+        html += tooltipRow('#0A84FF', 'TTFT 首字 P95', formatMs(pt.ttftP95Ms));
+      }
+      if (visible.itl) {
+        html += tooltipRow('#30D158', 'ITL 步间 P50', formatMs(pt.itlP50Ms));
+        html += tooltipRow('#FF9F0A', 'ITL 步间 P95', formatMs(pt.itlP95Ms));
+      }
+      if (hasTpot && visible.tpot) {
+        html += tooltipRow('#BF5AF2', 'TPOT 单Token P50', formatMs(pt.tpotP50Ms));
+        html += tooltipRow('#DA8FFF', 'TPOT 单Token P95', formatMs(pt.tpotP95Ms));
+      }
+      return html;
+    };
+
     const baseTooltip = {
       trigger: 'axis' as const,
       backgroundColor: 'rgba(38, 38, 42, 0.92)',
@@ -51,14 +153,11 @@ export function LatencyChart({ summary, points }: LatencyChartProps) {
         type: 'line' as const,
         lineStyle: { color: 'rgba(255, 255, 255, 0.22)' },
       },
-      valueFormatter: (v: unknown) => (typeof v === 'number' ? formatMs(v) : '--'),
+      formatter: tooltipFormatter,
     };
 
     if (mode === 'stages') {
       const isP95 = stageQuantile === 'p95';
-      const qData = points.map((p) => [p.ts, isP95 ? p.queueP95Ms ?? null : p.queueP50Ms ?? null]);
-      const pData = points.map((p) => [p.ts, isP95 ? p.prefillP95Ms ?? null : p.prefillP50Ms ?? null]);
-      const dData = points.map((p) => [p.ts, isP95 ? p.decodeP95Ms ?? null : p.decodeP50Ms ?? null]);
       const qTag = isP95 ? 'P95' : 'P50';
 
       return {
@@ -85,38 +184,38 @@ export function LatencyChart({ summary, points }: LatencyChartProps) {
           {
             name: `排队 Queue ${qTag}`,
             type: 'line',
-            data: qData,
+            data: smoothed.q,
             showSymbol: false,
             connectNulls: false,
-            smooth: 0.35,
-            lineStyle: { width: 2, color: '#FF9F0A' },
+            smooth: 0.3,
+            smoothMonotone: 'x',
+            lineStyle: { width: 2, color: '#FF9F0A', cap: 'round', join: 'round' },
           },
           {
             name: `预填充 Prefill ${qTag}`,
             type: 'line',
-            data: pData,
+            data: smoothed.p,
             showSymbol: false,
             connectNulls: false,
-            smooth: 0.35,
-            lineStyle: { width: 2, color: '#0A84FF' },
+            smooth: 0.3,
+            smoothMonotone: 'x',
+            lineStyle: { width: 2, color: '#0A84FF', cap: 'round', join: 'round' },
           },
           {
             name: `解码 Decode ${qTag}`,
             type: 'line',
-            data: dData,
+            data: smoothed.d,
             showSymbol: false,
             connectNulls: false,
-            smooth: 0.35,
-            lineStyle: { width: 2, color: '#30D158' },
+            smooth: 0.3,
+            smoothMonotone: 'x',
+            lineStyle: { width: 2, color: '#30D158', cap: 'round', join: 'round' },
           },
         ],
       };
     }
 
     if (mode === 'e2e') {
-      const e50 = points.map((p) => [p.ts, p.e2eP50Ms ?? null]);
-      const e95 = points.map((p) => [p.ts, p.e2eP95Ms ?? null]);
-      const inf50 = points.map((p) => [p.ts, p.inferenceP50Ms ?? null]);
       return {
         animation: false,
         grid: { left: 48, right: 18, top: 26, bottom: 20 },
@@ -141,40 +240,36 @@ export function LatencyChart({ summary, points }: LatencyChartProps) {
           {
             name: 'E2E 端到端 P50',
             type: 'line',
-            data: e50,
+            data: smoothed.e50,
             showSymbol: false,
             connectNulls: false,
-            smooth: 0.35,
-            lineStyle: { width: 2, color: '#64D2FF' },
+            smooth: 0.3,
+            smoothMonotone: 'x',
+            lineStyle: { width: 2, color: '#64D2FF', cap: 'round', join: 'round' },
           },
           {
             name: 'E2E 端到端 P95',
             type: 'line',
-            data: e95,
+            data: smoothed.e95,
             showSymbol: false,
             connectNulls: false,
-            smooth: 0.35,
-            lineStyle: { width: 1.8, color: '#FF453A', type: 'dashed' },
+            smooth: 0.3,
+            smoothMonotone: 'x',
+            lineStyle: { width: 1.8, color: '#FF453A', type: 'dashed', cap: 'round', join: 'round' },
           },
           {
             name: 'RUNNING 推理 P50',
             type: 'line',
-            data: inf50,
+            data: smoothed.inf50,
             showSymbol: false,
             connectNulls: false,
-            smooth: 0.35,
-            lineStyle: { width: 1.5, color: '#30D158', type: 'dotted' },
+            smooth: 0.3,
+            smoothMonotone: 'x',
+            lineStyle: { width: 1.5, color: '#30D158', type: 'dotted', cap: 'round', join: 'round' },
           },
         ],
       };
     }
-
-    const ttft50 = points.map((p) => [p.ts, p.ttftP50Ms]);
-    const ttft95 = points.map((p) => [p.ts, p.ttftP95Ms]);
-    const itl50 = points.map((p) => [p.ts, p.itlP50Ms]);
-    const itl95 = points.map((p) => [p.ts, p.itlP95Ms]);
-    const tpot50 = points.map((p) => [p.ts, p.tpotP50Ms ?? null]);
-    const tpot95 = points.map((p) => [p.ts, p.tpotP95Ms ?? null]);
 
     const showRightAxis = visible.itl || (hasTpot && visible.tpot);
     const seriesList: echarts.SeriesOption[] = [];
@@ -184,21 +279,23 @@ export function LatencyChart({ summary, points }: LatencyChartProps) {
           name: 'TTFT 首字 P50',
           type: 'line',
           yAxisIndex: 0,
-          data: ttft50,
+          data: smoothed.ttft50,
           showSymbol: false,
           connectNulls: false,
-          smooth: 0.35,
-          lineStyle: { width: 2, color: '#64D2FF' },
+          smooth: 0.3,
+          smoothMonotone: 'x',
+          lineStyle: { width: 2, color: '#64D2FF', cap: 'round', join: 'round' },
         },
         {
           name: 'TTFT 首字 P95',
           type: 'line',
           yAxisIndex: 0,
-          data: ttft95,
+          data: smoothed.ttft95,
           showSymbol: false,
           connectNulls: false,
-          smooth: 0.35,
-          lineStyle: { width: 1.75, color: '#0A84FF', type: 'dashed' },
+          smooth: 0.3,
+          smoothMonotone: 'x',
+          lineStyle: { width: 1.75, color: '#0A84FF', type: 'dashed', cap: 'round', join: 'round' },
         },
       );
     }
@@ -208,21 +305,23 @@ export function LatencyChart({ summary, points }: LatencyChartProps) {
           name: 'ITL 步间 P50',
           type: 'line',
           yAxisIndex: 1,
-          data: itl50,
+          data: smoothed.itl50,
           showSymbol: false,
           connectNulls: false,
-          smooth: 0.35,
-          lineStyle: { width: 2, color: '#30D158' },
+          smooth: 0.3,
+          smoothMonotone: 'x',
+          lineStyle: { width: 2, color: '#30D158', cap: 'round', join: 'round' },
         },
         {
           name: 'ITL 步间 P95',
           type: 'line',
           yAxisIndex: 1,
-          data: itl95,
+          data: smoothed.itl95,
           showSymbol: false,
           connectNulls: false,
-          smooth: 0.35,
-          lineStyle: { width: 1.75, color: '#FF9F0A', type: 'dashed' },
+          smooth: 0.3,
+          smoothMonotone: 'x',
+          lineStyle: { width: 1.75, color: '#FF9F0A', type: 'dashed', cap: 'round', join: 'round' },
         },
       );
     }
@@ -232,21 +331,23 @@ export function LatencyChart({ summary, points }: LatencyChartProps) {
           name: 'TPOT 单Token P50',
           type: 'line',
           yAxisIndex: 1,
-          data: tpot50,
+          data: smoothed.tpot50,
           showSymbol: false,
           connectNulls: false,
-          smooth: 0.35,
-          lineStyle: { width: 2, color: '#BF5AF2' },
+          smooth: 0.3,
+          smoothMonotone: 'x',
+          lineStyle: { width: 2, color: '#BF5AF2', cap: 'round', join: 'round' },
         },
         {
           name: 'TPOT 单Token P95',
           type: 'line',
           yAxisIndex: 1,
-          data: tpot95,
+          data: smoothed.tpot95,
           showSymbol: false,
           connectNulls: false,
-          smooth: 0.35,
-          lineStyle: { width: 1.5, color: '#DA8FFF', type: 'dotted' },
+          smooth: 0.3,
+          smoothMonotone: 'x',
+          lineStyle: { width: 1.5, color: '#DA8FFF', type: 'dotted', cap: 'round', join: 'round' },
         },
       );
     }
@@ -289,10 +390,39 @@ export function LatencyChart({ summary, points }: LatencyChartProps) {
       ],
       series: seriesList,
     };
-  }, [points, spanMs, visible, mode, stageQuantile, hasTpot]);
+  }, [points, smoothed, spanMs, visible, mode, stageQuantile, hasTpot]);
 
-  const httpP95 = summary?.ext?.http?.durationP95Ms;
-  const e2eAvg = summary?.ext?.latencyDetail?.e2e?.windowAvgMs;
+  const ttft50Display = isHistory ? rangeLatencyStats?.ttftP50 : latest?.ttftP50Ms;
+  const ttft95Display = isHistory ? rangeLatencyStats?.ttftP95 : latest?.ttftP95Ms;
+  const itl50Display = isHistory ? rangeLatencyStats?.itlP50 : latest?.itlP50Ms;
+  const itl95Display = isHistory ? rangeLatencyStats?.itlP95 : latest?.itlP95Ms;
+  const tpot50Display = isHistory ? rangeLatencyStats?.tpotP50 : latest?.tpotP50Ms;
+  const tpot95Display = isHistory ? rangeLatencyStats?.tpotP95 : latest?.tpotP95Ms;
+  const queueDisplay = isHistory
+    ? stageQuantile === 'p95'
+      ? rangeLatencyStats?.queueP95
+      : rangeLatencyStats?.queueP50
+    : stageQuantile === 'p95'
+      ? latest?.queueP95Ms
+      : latest?.queueP50Ms;
+  const prefillDisplay = isHistory
+    ? stageQuantile === 'p95'
+      ? rangeLatencyStats?.prefillP95
+      : rangeLatencyStats?.prefillP50
+    : stageQuantile === 'p95'
+      ? latest?.prefillP95Ms
+      : latest?.prefillP50Ms;
+  const decodeDisplay = isHistory
+    ? stageQuantile === 'p95'
+      ? rangeLatencyStats?.decodeP95
+      : rangeLatencyStats?.decodeP50
+    : stageQuantile === 'p95'
+      ? latest?.decodeP95Ms
+      : latest?.decodeP50Ms;
+  const e2e50Display = isHistory ? rangeLatencyStats?.e2eP50 : latest?.e2eP50Ms;
+  const e2e95Display = isHistory ? rangeLatencyStats?.e2eP95 : latest?.e2eP95Ms;
+  const httpP95 = isHistory ? rangeLatencyStats?.httpP95 : summary?.ext?.http?.durationP95Ms;
+  const e2eAvg = isHistory ? null : summary?.ext?.latencyDetail?.e2e?.windowAvgMs;
 
   return (
     <div className="apple-card flex flex-col p-4 min-h-0">
@@ -303,11 +433,17 @@ export function LatencyChart({ summary, points }: LatencyChartProps) {
             实时延迟分位数
           </span>
           <InfoTip
-            title="全链路延迟分位数与阶段耗时拆解（近30s滑窗）"
+            title="全链路延迟分位数与阶段耗时拆解"
             formula="TTFT / ITL / TPOT / Queue / Prefill / Decode / E2E"
-            description="支持三视角切换：「首字/字间」可同时对比 step 间延迟 ITL 与用户真实感知的每 Token 耗时 TPOT（开启投机解码时差异显著）；「阶段拆解」定位排队/预填充/解码瓶颈；「端到端」展示完整 E2E 延迟与推理耗时。"
+            description="曲线采用自适应高斯平滑与单调三次样条渲染（短时无样本自动连续桥接，长时离线/真空闲保持断开，悬停 Tooltip 始终展示未平滑原始精确延迟）。支持「首字/字间」「阶段拆解」「端到端」三视角切换。"
           />
-          <span className="text-[11px] text-white/35 shrink-0">近 30s</span>
+          {isHistory ? (
+            <span className="px-1.5 py-0.2 rounded-full bg-[#0A84FF]/20 text-[#64D2FF] text-[10px] font-medium shrink-0">
+              历史均值
+            </span>
+          ) : (
+            <span className="text-[11px] text-white/35 shrink-0">近 30s</span>
+          )}
         </div>
 
         <div className="apple-segmented flex items-center select-none shrink-0" role="tablist" aria-label="延迟视角">
@@ -332,7 +468,7 @@ export function LatencyChart({ summary, points }: LatencyChartProps) {
         </div>
       </div>
 
-      {/* 第 2 行：紧凑型指标开关/数值胶囊栏（自动换行防裁切） */}
+      {/* 第 2 行：紧凑型指标开关/数值胶囊栏 */}
       <div className="flex flex-wrap items-center gap-1.5 mb-1 shrink-0 text-[11px] tabular-nums">
         {mode === 'ttft_itl' && (
           <>
@@ -349,7 +485,7 @@ export function LatencyChart({ summary, points }: LatencyChartProps) {
               <span className="w-1.5 h-1.5 rounded-full bg-[#64D2FF]" />
               <span className="text-white/55">TTFT</span>
               <span className="font-medium">
-                {formatMs(latest?.ttftP50Ms)} / {formatMs(latest?.ttftP95Ms)}
+                {formatMs(ttft50Display)} / {formatMs(ttft95Display)}
               </span>
             </button>
 
@@ -366,7 +502,7 @@ export function LatencyChart({ summary, points }: LatencyChartProps) {
               <span className="w-1.5 h-1.5 rounded-full bg-[#30D158]" />
               <span className="text-white/55">ITL</span>
               <span className="font-medium">
-                {formatMs(latest?.itlP50Ms)} / {formatMs(latest?.itlP95Ms)}
+                {formatMs(itl50Display)} / {formatMs(itl95Display)}
               </span>
             </button>
 
@@ -384,7 +520,7 @@ export function LatencyChart({ summary, points }: LatencyChartProps) {
                 <span className="w-1.5 h-1.5 rounded-full bg-[#BF5AF2]" />
                 <span className="text-white/55">TPOT</span>
                 <span className="font-medium">
-                  {formatMs(latest?.tpotP50Ms)} / {formatMs(latest?.tpotP95Ms)}
+                  {formatMs(tpot50Display)} / {formatMs(tpot95Display)}
                 </span>
               </button>
             )}
@@ -393,17 +529,11 @@ export function LatencyChart({ summary, points }: LatencyChartProps) {
 
         {mode === 'stages' && (
           <div className="flex items-center gap-2 text-white/75">
-            <span className="text-[#FF9F0A]">
-              排队 Q {formatMs(stageQuantile === 'p95' ? latest?.queueP95Ms : latest?.queueP50Ms)}
-            </span>
+            <span className="text-[#FF9F0A]">排队 Q {formatMs(queueDisplay)}</span>
             <span className="text-white/20">·</span>
-            <span className="text-[#0A84FF]">
-              预填充 P {formatMs(stageQuantile === 'p95' ? latest?.prefillP95Ms : latest?.prefillP50Ms)}
-            </span>
+            <span className="text-[#0A84FF]">预填充 P {formatMs(prefillDisplay)}</span>
             <span className="text-white/20">·</span>
-            <span className="text-[#30D158]">
-              解码 D {formatMs(stageQuantile === 'p95' ? latest?.decodeP95Ms : latest?.decodeP50Ms)}
-            </span>
+            <span className="text-[#30D158]">解码 D {formatMs(decodeDisplay)}</span>
             <button
               type="button"
               onClick={() => setStageQuantile((q) => (q === 'p50' ? 'p95' : 'p50'))}
@@ -417,11 +547,11 @@ export function LatencyChart({ summary, points }: LatencyChartProps) {
         {mode === 'e2e' && (
           <div className="flex items-center gap-2 text-white/75">
             <span>
-              E2E P50 <strong className="text-[#64D2FF]">{formatMs(latest?.e2eP50Ms)}</strong>
+              E2E P50 <strong className="text-[#64D2FF]">{formatMs(e2e50Display)}</strong>
             </span>
             <span className="text-white/20">·</span>
             <span>
-              P95 <strong className="text-[#FF6961]">{formatMs(latest?.e2eP95Ms)}</strong>
+              P95 <strong className="text-[#FF6961]">{formatMs(e2e95Display)}</strong>
             </span>
             {e2eAvg !== undefined && e2eAvg !== null && (
               <>

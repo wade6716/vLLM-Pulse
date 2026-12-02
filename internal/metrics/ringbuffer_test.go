@@ -92,3 +92,71 @@ func TestDualRingBufferWrapAndDownsample(t *testing.T) {
 		t.Fatalf("expected 2 preemption events, got %d", len(evs))
 	}
 }
+
+func TestAggregateMinuteTicksDiagAndSpecDecode(t *testing.T) {
+	rb := NewDualRingBuffer(6)
+	baseTs := int64(1700000040000)
+
+	// Push 65 seconds spanning two minute buckets to trigger minute rollover.
+	for i := 0; i < 65; i++ {
+		ts := baseTs + int64(i)*1000
+		cpu := 42.0
+		tick := rawTick{
+			Point: MetricPoint{
+				TimestampMs: ts,
+				SpecDecode: &SpecDecodeSnapshot{
+					Enabled: true,
+				},
+				Diag: &DiagSnapshot{
+					RssBytes:   2048,
+					CpuPercent: &cpu,
+					OpenFds:    120,
+					MaxFds:     65535,
+				},
+			},
+			DurationSec:             1,
+			DeltaSpecDrafts:         10,
+			DeltaSpecDraftTokens:    50,
+			DeltaSpecAcceptedTokens: 30,
+			DeltaSpecAcceptedPerPos: map[int]float64{0: 9, 1: 6},
+			DeltaReqStop:            2,
+			DeltaReqError:           1,
+			DeltaPromptLocalCompute: 100,
+			DeltaPromptLocalCache:   50,
+			DeltaToolCalls:          1,
+			DeltaToolInvocations:    3,
+			DeltaHttp2xx:            2,
+			DeltaHttp5xx:            1,
+			DeltaProcessCpuSec:      0.5,
+			DeltaGcCollections:      1,
+		}
+		rb.AppendTick(tick, nil)
+	}
+
+	lo := rb.LowFreqPoints()
+	if len(lo) < 2 {
+		t.Fatalf("expected >= 2 minute buckets, got %d", len(lo))
+	}
+	first := lo[0]
+	if first.Diag == nil {
+		t.Fatalf("expected 1m bucket Diag to be populated")
+	}
+	if first.Diag.DeltaStop <= 0 || first.Diag.DeltaError <= 0 || first.Diag.DeltaHttp5xx <= 0 {
+		t.Fatalf("expected summed request/http deltas in 1m Diag, got %+v", first.Diag)
+	}
+	if first.Diag.DeltaToolCalls <= 0 || first.Diag.DeltaToolInvocations != first.Diag.DeltaToolCalls*3 {
+		t.Fatalf("unexpected tool call deltas in 1m Diag: %+v", first.Diag)
+	}
+	if first.Diag.RssBytes != 2048 || first.Diag.MaxFds != 65535 {
+		t.Fatalf("unexpected process gauges in 1m Diag: %+v", first.Diag)
+	}
+	if first.SpecDecode == nil || !first.SpecDecode.Enabled {
+		t.Fatalf("expected 1m SpecDecode preserved, got %+v", first.SpecDecode)
+	}
+	if math.Abs(first.SpecDecode.AcceptanceRate-60.0) > 0.1 {
+		t.Fatalf("expected 60%% acceptance rate, got %v", first.SpecDecode.AcceptanceRate)
+	}
+	if len(first.SpecDecode.PerPosition) != 2 || math.Abs(first.SpecDecode.PerPosition[0].AcceptanceRate-90.0) > 0.1 {
+		t.Fatalf("unexpected 1m per-position rates: %+v", first.SpecDecode.PerPosition)
+	}
+}

@@ -270,8 +270,8 @@ func (e *NodeEngine) Ingest(timestampMs int64, samples []promparse.Sample, scrap
 		paramsMaxCumSum, paramsMaxCumCount                                     float64
 		paramsNCumSum, paramsNCumCount                                         float64
 
-		hasToolCalls                                                            bool
-		tcStreamHit, tcStreamMiss, tcNonStreamHit, tcNonStreamMiss, deltaToolInv float64
+		hasToolCalls                                                                            bool
+		tcStreamHit, tcStreamMiss, tcNonStreamHit, tcNonStreamMiss, deltaToolCalls, deltaToolInv float64
 
 		hasMfu                                                      bool
 		mfuFlopsTotal, mfuReadTotal, mfuWriteTotal                  float64
@@ -687,7 +687,11 @@ func (e *NodeEngine) Ingest(timestampMs int64, samples []promparse.Sample, scrap
 			outcome := s.Labels["outcome"]
 			reqType := s.Labels["request_type"]
 			created := lookupSeriesCreated(createdExact, createdMap, "vllm:tool_call_parser_invocations", eng, s.Labels)
-			deltaToolInv += e.updateCounter(counterKey{metric: "tool_inv", engine: eng, extra: mode + "|" + outcome + "|" + reqType}, s.Value, created)
+			delta := e.updateCounter(counterKey{metric: "tool_inv", engine: eng, extra: mode + "|" + outcome + "|" + reqType}, s.Value, created)
+			deltaToolInv += delta
+			if outcome == "tool_call" {
+				deltaToolCalls += delta
+			}
 			switch {
 			case mode == "streaming" && outcome == "tool_call":
 				tcStreamHit += s.Value
@@ -876,6 +880,7 @@ func (e *NodeEngine) Ingest(timestampMs int64, samples []promparse.Sample, scrap
 		DeltaExtPrefixQueries:   deltaExtPrefixQ,
 		DeltaMmHits:             deltaMmHits,
 		DeltaMmQueries:          deltaMmQ,
+		DeltaToolCalls:          deltaToolCalls,
 		DeltaToolInvocations:    deltaToolInv,
 		DeltaMfuFlops:           deltaMfuFlops,
 		DeltaMfuReadBytes:       deltaMfuRead,
@@ -1209,6 +1214,54 @@ func (e *NodeEngine) Ingest(timestampMs int64, samples []promparse.Sample, scrap
 	}
 
 	e.ext = ext
+
+	// Attach compact per-tick diagnostic snapshot to MetricPoint for historical replay.
+	if hasReqSuccess || hasPromptSource || hasToolCalls || hasMfu || hasHttp || hasProcess || ext.Workload != nil {
+		d := &DiagSnapshot{
+			DeltaStop:            deltaReqStop,
+			DeltaLength:          deltaReqLength,
+			DeltaAbort:           deltaReqAbort,
+			DeltaError:           deltaReqError,
+			DeltaRepetition:      deltaReqRep,
+			DeltaLocalCompute:    deltaLocalCompute,
+			DeltaLocalCacheHit:   deltaLocalCache,
+			DeltaExtKvTransfer:   deltaExtKv,
+			DeltaToolCalls:       deltaToolCalls,
+			DeltaToolInvocations: deltaToolInv,
+		}
+		if ext.Workload != nil {
+			d.AvgPromptTokens = ext.Workload.AvgPromptTokens
+			d.PromptTokensP95 = ext.Workload.PromptTokensP95
+			d.AvgGenTokens = ext.Workload.AvgGenTokens
+			d.GenTokensP95 = ext.Workload.GenTokensP95
+			d.AvgPrefillKvComputed = ext.Workload.AvgPrefillKvComputed
+			d.AvgIterTokens = ext.Workload.AvgIterTokens
+			d.IterStepsPerSec = ext.Workload.IterStepsPerSec
+		}
+		if ext.Mfu != nil && ext.Mfu.HasMetrics {
+			d.MfuTflopsPerGpu = ext.Mfu.TflopsPerGpu
+			d.MfuReadGBPerSec = ext.Mfu.ReadGBPerSec
+			d.MfuWriteGBPerSec = ext.Mfu.WriteGBPerSec
+		}
+		if ext.Http != nil {
+			d.DeltaHttp2xx = deltaHttp2xx
+			d.DeltaHttp4xx = deltaHttp4xx
+			d.DeltaHttp5xx = deltaHttp5xx
+			d.HttpReqPerSec = ext.Http.ReqPerSec
+			d.HttpDurationP50Ms = ext.Http.DurationP50Ms
+			d.HttpDurationP95Ms = ext.Http.DurationP95Ms
+			d.HttpReqBytesPerSec = ext.Http.ReqBytesPerSec
+			d.HttpRespBytesPerSec = ext.Http.RespBytesPerSec
+		}
+		if ext.Process != nil {
+			d.RssBytes = ext.Process.RssBytes
+			d.CpuPercent = ext.Process.CpuPercent
+			d.OpenFds = ext.Process.OpenFds
+			d.MaxFds = ext.Process.MaxFds
+			d.GcCollectionsPerMin = ext.Process.GcCollectionsPerMin
+		}
+		curTick.Point.Diag = d
+	}
 
 	var preemptEvent *PreemptionEvent
 	if preemptDeltaSum > 0 {
@@ -1595,6 +1648,23 @@ func classifyAlert(status string, pt MetricPoint) (string, []string) {
 		}
 		reasons = append(reasons, fmt.Sprintf("waiting(capacity)=%.0f", pt.WaitingCapacity))
 	}
+
+	if pt.Diag != nil {
+		if pt.Diag.DeltaError > 0 {
+			level = "critical"
+			reasons = append(reasons, fmt.Sprintf("req error +%g", pt.Diag.DeltaError))
+		}
+		if pt.Diag.DeltaHttp5xx > 0 {
+			level = "critical"
+			reasons = append(reasons, fmt.Sprintf("HTTP 5xx +%g", pt.Diag.DeltaHttp5xx))
+		}
+		if pt.Diag.DeltaAbort >= 3 {
+			if level != "critical" {
+				level = "warn"
+			}
+			reasons = append(reasons, fmt.Sprintf("req abort +%g", pt.Diag.DeltaAbort))
+		}
+	}
 	return level, reasons
 }
 
@@ -1787,6 +1857,7 @@ func (r *Registry) ClusterSummary() NodeSummary {
 		clusterWin       WindowStats
 		clusterElapsed   float64
 		newestTs         int64
+		clusterDiagAcc   diagAccum
 	)
 
 	// Cluster-wide ExtendedMetrics accumulators across online nodes
@@ -1862,6 +1933,7 @@ func (r *Registry) ClusterSummary() NodeSummary {
 			if pt.KvCachePct > maxKV {
 				maxKV = pt.KvCachePct
 			}
+			clusterDiagAcc.add(pt.Diag)
 
 			// Merge exact 30s deltas for true cluster prefix hit rate, quantiles, and window stats.
 			if i < len(engines) {
@@ -2118,6 +2190,7 @@ func (r *Registry) ClusterSummary() NodeSummary {
 		aggPoint.DecodeP95Ms = HistogramQuantileMs(0.95, decodeBuckets)
 		aggPoint.InferenceP50Ms = HistogramQuantileMs(0.50, inferBuckets)
 		aggPoint.InferenceP95Ms = HistogramQuantileMs(0.95, inferBuckets)
+		aggPoint.Diag = clusterDiagAcc.build(true)
 
 		cluster.Latest = &aggPoint
 		cluster.AlertLevel, cluster.AlertReasons = classifyAlert("ONLINE", aggPoint)
@@ -2423,6 +2496,206 @@ func (a pointLatAccum) applyTo(pt *MetricPoint) {
 	pt.InferenceP95Ms = a.inf95.avg()
 }
 
+type diagAccum struct {
+	count                                                     float64
+	deltaStop, deltaLength, deltaAbort, deltaError, deltaRep  float64
+	avgPrompt, promptP95, avgGen, genP95, avgPrefill, avgIter optMean
+	sumIterSteps                                              float64
+	deltaLocalComp, deltaLocalCache, deltaExtKv               float64
+	deltaToolCalls, deltaToolInv                              float64
+	sumMfuTflops, sumMfuRead, sumMfuWrite                     float64
+	mfuCnt                                                    float64
+	deltaH2, deltaH4, deltaH5                                 float64
+	sumHttpReq, sumHttpReqBytes, sumHttpRespBytes             float64
+	httpP50, httpP95                                          optMean
+	sumRss, rssCnt                                            float64
+	cpuPct                                                    optMean
+	sumOpenFds, sumMaxFds, maxFdsMax, fdCnt                   float64
+	sumGcPerMin                                               float64
+}
+
+func (a *diagAccum) add(d *DiagSnapshot) {
+	if d == nil {
+		return
+	}
+	a.count++
+	a.deltaStop += d.DeltaStop
+	a.deltaLength += d.DeltaLength
+	a.deltaAbort += d.DeltaAbort
+	a.deltaError += d.DeltaError
+	a.deltaRep += d.DeltaRepetition
+
+	a.avgPrompt.add(d.AvgPromptTokens)
+	a.promptP95.add(d.PromptTokensP95)
+	a.avgGen.add(d.AvgGenTokens)
+	a.genP95.add(d.GenTokensP95)
+	a.avgPrefill.add(d.AvgPrefillKvComputed)
+	a.avgIter.add(d.AvgIterTokens)
+	a.sumIterSteps += d.IterStepsPerSec
+
+	a.deltaLocalComp += d.DeltaLocalCompute
+	a.deltaLocalCache += d.DeltaLocalCacheHit
+	a.deltaExtKv += d.DeltaExtKvTransfer
+	a.deltaToolCalls += d.DeltaToolCalls
+	a.deltaToolInv += d.DeltaToolInvocations
+
+	if d.MfuTflopsPerGpu > 0 || d.MfuReadGBPerSec > 0 || d.MfuWriteGBPerSec > 0 {
+		a.sumMfuTflops += d.MfuTflopsPerGpu
+		a.sumMfuRead += d.MfuReadGBPerSec
+		a.sumMfuWrite += d.MfuWriteGBPerSec
+		a.mfuCnt++
+	}
+
+	a.deltaH2 += d.DeltaHttp2xx
+	a.deltaH4 += d.DeltaHttp4xx
+	a.deltaH5 += d.DeltaHttp5xx
+	a.sumHttpReq += d.HttpReqPerSec
+	a.httpP50.add(d.HttpDurationP50Ms)
+	a.httpP95.add(d.HttpDurationP95Ms)
+	a.sumHttpReqBytes += d.HttpReqBytesPerSec
+	a.sumHttpRespBytes += d.HttpRespBytesPerSec
+
+	if d.RssBytes > 0 {
+		a.sumRss += d.RssBytes
+		a.rssCnt++
+	}
+	a.cpuPct.add(d.CpuPercent)
+	if d.MaxFds > 0 || d.OpenFds > 0 {
+		a.sumOpenFds += d.OpenFds
+		a.sumMaxFds += d.MaxFds
+		if d.MaxFds > a.maxFdsMax {
+			a.maxFdsMax = d.MaxFds
+		}
+		a.fdCnt++
+	}
+	a.sumGcPerMin += d.GcCollectionsPerMin
+}
+
+// build produces a merged DiagSnapshot.
+// When isCluster is true, additive cross-node metrics (rates, RSS, FDs, CPU, GC) are summed;
+// when false (time downsampling), rates and gauges are averaged while deltas are summed.
+func (a diagAccum) build(isCluster bool) *DiagSnapshot {
+	if a.count <= 0 {
+		return nil
+	}
+	d := &DiagSnapshot{
+		DeltaStop:            a.deltaStop,
+		DeltaLength:          a.deltaLength,
+		DeltaAbort:           a.deltaAbort,
+		DeltaError:           a.deltaError,
+		DeltaRepetition:      a.deltaRep,
+		AvgPromptTokens:      a.avgPrompt.avg(),
+		PromptTokensP95:      a.promptP95.avg(),
+		AvgGenTokens:         a.avgGen.avg(),
+		GenTokensP95:         a.genP95.avg(),
+		AvgPrefillKvComputed: a.avgPrefill.avg(),
+		AvgIterTokens:        a.avgIter.avg(),
+		DeltaLocalCompute:    a.deltaLocalComp,
+		DeltaLocalCacheHit:   a.deltaLocalCache,
+		DeltaExtKvTransfer:   a.deltaExtKv,
+		DeltaToolCalls:       a.deltaToolCalls,
+		DeltaToolInvocations: a.deltaToolInv,
+		DeltaHttp2xx:         a.deltaH2,
+		DeltaHttp4xx:         a.deltaH4,
+		DeltaHttp5xx:         a.deltaH5,
+		HttpDurationP50Ms:    a.httpP50.avg(),
+		HttpDurationP95Ms:    a.httpP95.avg(),
+	}
+	if a.mfuCnt > 0 {
+		d.MfuTflopsPerGpu = round2(a.sumMfuTflops / a.mfuCnt)
+		d.MfuReadGBPerSec = round2(a.sumMfuRead / a.mfuCnt)
+		d.MfuWriteGBPerSec = round2(a.sumMfuWrite / a.mfuCnt)
+	}
+	if isCluster {
+		d.IterStepsPerSec = round2(a.sumIterSteps)
+		d.HttpReqPerSec = round2(a.sumHttpReq)
+		d.HttpReqBytesPerSec = round2(a.sumHttpReqBytes)
+		d.HttpRespBytesPerSec = round2(a.sumHttpRespBytes)
+		d.RssBytes = math.Round(a.sumRss)
+		if a.cpuPct.cnt > 0 {
+			v := round2(a.cpuPct.sum)
+			d.CpuPercent = &v
+		}
+		d.OpenFds = round2(a.sumOpenFds)
+		d.MaxFds = round2(a.sumMaxFds)
+		d.GcCollectionsPerMin = round2(a.sumGcPerMin)
+	} else {
+		d.IterStepsPerSec = round2(a.sumIterSteps / a.count)
+		d.HttpReqPerSec = round2(a.sumHttpReq / a.count)
+		d.HttpReqBytesPerSec = round2(a.sumHttpReqBytes / a.count)
+		d.HttpRespBytesPerSec = round2(a.sumHttpRespBytes / a.count)
+		if a.rssCnt > 0 {
+			d.RssBytes = math.Round(a.sumRss / a.rssCnt)
+		}
+		d.CpuPercent = a.cpuPct.avg()
+		if a.fdCnt > 0 {
+			d.OpenFds = round2(a.sumOpenFds / a.fdCnt)
+			d.MaxFds = a.maxFdsMax
+		}
+		d.GcCollectionsPerMin = round2(a.sumGcPerMin / a.count)
+	}
+	return d
+}
+
+type specAccum struct {
+	count            float64
+	sumLen           float64
+	sumRate          float64
+	sumDraftTok      float64
+	sumAccTok        float64
+	posSums          map[int]float64
+	posCnts          map[int]float64
+}
+
+func (a *specAccum) add(s *SpecDecodeSnapshot) {
+	if s == nil || !s.Enabled {
+		return
+	}
+	a.count++
+	a.sumLen += s.MeanAcceptanceLength
+	a.sumRate += s.AcceptanceRate
+	a.sumDraftTok += s.DraftTokensPerSec
+	a.sumAccTok += s.AcceptedTokensPerSec
+	if len(s.PerPosition) > 0 {
+		if a.posSums == nil {
+			a.posSums = make(map[int]float64, len(s.PerPosition))
+			a.posCnts = make(map[int]float64, len(s.PerPosition))
+		}
+		for _, p := range s.PerPosition {
+			a.posSums[p.Position] += p.AcceptanceRate
+			a.posCnts[p.Position]++
+		}
+	}
+}
+
+func (a specAccum) build() *SpecDecodeSnapshot {
+	if a.count <= 0 {
+		return nil
+	}
+	snap := &SpecDecodeSnapshot{
+		Enabled:              true,
+		MeanAcceptanceLength: round2(a.sumLen / a.count),
+		AcceptanceRate:       clampPct(a.sumRate / a.count),
+		DraftTokensPerSec:    round2(a.sumDraftTok / a.count),
+		AcceptedTokensPerSec: round2(a.sumAccTok / a.count),
+	}
+	if len(a.posSums) > 0 {
+		positions := make([]int, 0, len(a.posSums))
+		for pos := range a.posSums {
+			positions = append(positions, pos)
+		}
+		sort.Ints(positions)
+		snap.PerPosition = make([]SpecDecodePosRate, 0, len(positions))
+		for _, pos := range positions {
+			snap.PerPosition = append(snap.PerPosition, SpecDecodePosRate{
+				Position:       pos,
+				AcceptanceRate: clampPct(a.posSums[pos] / a.posCnts[pos]),
+			})
+		}
+	}
+	return snap
+}
+
 func downsamplePoints(pts []MetricPoint, maxPts int) []MetricPoint {
 	if maxPts <= 0 || len(pts) <= maxPts {
 		return pts
@@ -2442,6 +2715,8 @@ func downsamplePoints(pts []MetricPoint, maxPts int) []MetricPoint {
 			hasReason                                                               bool
 			preSum, preCnt                                                          float64
 			latAcc                                                                  pointLatAccum
+			diagAcc                                                                 diagAccum
+			specAcc                                                                 specAccum
 		)
 		for _, p := range chunk {
 			sumGen += p.GenTokPerSec
@@ -2468,6 +2743,8 @@ func downsamplePoints(pts []MetricPoint, maxPts int) []MetricPoint {
 				preCnt++
 			}
 			latAcc.addPoint(p)
+			diagAcc.add(p.Diag)
+			specAcc.add(p.SpecDecode)
 		}
 		last := chunk[len(chunk)-1]
 		pt := MetricPoint{
@@ -2486,6 +2763,8 @@ func downsamplePoints(pts []MetricPoint, maxPts int) []MetricPoint {
 			MaxKvCachePct:      round2(maxKV),
 			DeltaPreemptions:   sumDeltaPre,
 			TotalPreemptions:   last.TotalPreemptions,
+			SpecDecode:         specAcc.build(),
+			Diag:               diagAcc.build(false),
 		}
 		if preCnt > 0 {
 			v := round2(preSum / preCnt)
@@ -2692,6 +2971,7 @@ func (r *Registry) clusterSnapshotRange(rangeStr string, useLowFreq bool, bucket
 		prefixRateSum   float64
 		prefixActiveCnt float64
 		latAcc          pointLatAccum
+		diagAcc         diagAccum
 	}
 
 	buckets := make(map[int64]*bucketAccum)
@@ -2700,6 +2980,7 @@ func (r *Registry) clusterSnapshotRange(rangeStr string, useLowFreq bool, bucket
 	for _, e := range engines {
 		pts, evs := r.nodePointsInRange(e, useLowFreq, fromMs, toMs)
 		allPreemptions = mergeSortedPreemptions(allPreemptions, evs)
+		nodeDiagBuckets := make(map[int64]*diagAccum)
 		for _, p := range pts {
 			bTs := (p.TimestampMs / bucketMs) * bucketMs
 			acc := buckets[bTs]
@@ -2731,6 +3012,19 @@ func (r *Registry) clusterSnapshotRange(rangeStr string, useLowFreq bool, bucket
 				acc.prefixActiveCnt++
 			}
 			acc.latAcc.addPoint(p)
+			if p.Diag != nil {
+				nda := nodeDiagBuckets[bTs]
+				if nda == nil {
+					nda = &diagAccum{}
+					nodeDiagBuckets[bTs] = nda
+				}
+				nda.add(p.Diag)
+			}
+		}
+		for bTs, nda := range nodeDiagBuckets {
+			if acc := buckets[bTs]; acc != nil {
+				acc.diagAcc.add(nda.build(false))
+			}
 		}
 	}
 
@@ -2759,6 +3053,7 @@ func (r *Registry) clusterSnapshotRange(rangeStr string, useLowFreq bool, bucket
 			MaxKvCachePct:      round2(acc.maxKV),
 			DeltaPreemptions:   acc.deltaPre,
 			TotalPreemptions:   acc.totalPre,
+			Diag:               acc.diagAcc.build(true),
 		}
 		if acc.prefixActiveCnt > 0 {
 			v := round2(acc.prefixRateSum / acc.prefixActiveCnt)

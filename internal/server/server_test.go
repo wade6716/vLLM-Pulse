@@ -61,3 +61,53 @@ func TestScrapeSettingsEndpoints(t *testing.T) {
 		t.Fatalf("expected 400 for invalid intervalMs, got %d", badRec.Code)
 	}
 }
+
+func TestScrapeNowEndpoint(t *testing.T) {
+	nodes := collector.MockNodes()
+	reg := metrics.NewRegistry(nodes, 1)
+	mockRunner := collector.NewMockRunner(reg, time.Second, nil)
+	sseHub := hub.NewSSEHub(reg, time.Second)
+
+	srv := New(reg, nil, mockRunner, sseHub, true, nil, nil)
+
+	// Trigger all nodes
+	reqAll := httptest.NewRequest(http.MethodPost, "/api/scrape/now", nil)
+	recAll := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recAll, reqAll)
+	if recAll.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK for POST /api/scrape/now, got %d: %s", recAll.Code, recAll.Body.String())
+	}
+	var allResp struct {
+		Triggered int                   `json:"triggered"`
+		Nodes     []metrics.NodeSummary `json:"nodes"`
+	}
+	if err := json.Unmarshal(recAll.Body.Bytes(), &allResp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if allResp.Triggered != len(nodes) || len(allResp.Nodes) != len(nodes) {
+		t.Fatalf("expected triggered=%d nodes=%d, got %+v", len(nodes), len(nodes), allResp)
+	}
+
+	// Trigger single node
+	reqOne := httptest.NewRequest(http.MethodPost, "/api/scrape/now?node="+nodes[0].ID, nil)
+	recOne := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recOne, reqOne)
+	if recOne.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK for single node scrape now, got %d", recOne.Code)
+	}
+	var oneResp struct {
+		Triggered int `json:"triggered"`
+	}
+	_ = json.Unmarshal(recOne.Body.Bytes(), &oneResp)
+	if oneResp.Triggered != 1 {
+		t.Fatalf("expected triggered=1, got %d", oneResp.Triggered)
+	}
+
+	// Unknown node returns 404
+	reqBad := httptest.NewRequest(http.MethodPost, "/api/scrape/now?node=does-not-exist", nil)
+	recBad := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recBad, reqBad)
+	if recBad.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for unknown node, got %d", recBad.Code)
+	}
+}

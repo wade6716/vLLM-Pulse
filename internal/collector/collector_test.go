@@ -101,3 +101,66 @@ func TestCollectorUpdateSettingsWakesWorkerImmediately(t *testing.T) {
 		t.Fatalf("expected UpdateSettings to wake worker and scrape at 200ms, hits stayed %d", hits.Load())
 	}
 }
+
+func TestCollectorTriggerNowPreservesIdleAndWakesOnActivity(t *testing.T) {
+	var hits atomic.Int64
+	var running atomic.Int64 // 0 = idle, >0 = active
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		fmt.Fprintf(w, "vllm:num_requests_running{engine=\"0\",model_name=\"Test\"} %d.0\n", running.Load())
+	}))
+	defer srv.Close()
+
+	node := config.NodeConfig{ID: "n1", Name: "n1", URL: srv.URL + "/metrics"}
+	reg := metrics.NewRegistry([]config.NodeConfig{node}, 1)
+	col := NewWithSettings(reg, metrics.ScrapeSettings{
+		IntervalMs:     200,
+		Adaptive:       true,
+		IdleIntervalMs: 30000,
+		IdleAfterSec:   5, // minimum allowed by NormalizeScrapeSettings
+	}, 2*time.Second, nil)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	col.Start(ctx, []config.NodeConfig{node})
+
+	// Wait for initial scrape
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && hits.Load() < 1 {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if hits.Load() < 1 {
+		t.Fatalf("expected initial scrape")
+	}
+
+	// Switch to slow interval so we can prove TriggerNow runs immediately
+	col.UpdateSettings(metrics.ScrapeSettings{
+		IntervalMs:     20000,
+		Adaptive:       true,
+		IdleIntervalMs: 30000,
+		IdleAfterSec:   5,
+	})
+	time.Sleep(100 * time.Millisecond)
+	beforeTrigger := hits.Load()
+
+	// TriggerNow while still idle should scrape immediately and return 1
+	triggered := col.TriggerNow(context.Background(), "n1")
+	if triggered != 1 {
+		t.Fatalf("expected TriggerNow to trigger 1 node, got %d", triggered)
+	}
+	if hits.Load() <= beforeTrigger {
+		t.Fatalf("expected hits to increase after TriggerNow, before=%d after=%d", beforeTrigger, hits.Load())
+	}
+
+	// Now simulate active traffic and trigger again -> node must be active
+	running.Store(3)
+	beforeActive := hits.Load()
+	triggered = col.TriggerNow(context.Background(), "all")
+	if triggered != 1 || hits.Load() <= beforeActive {
+		t.Fatalf("expected TriggerNow('all') to scrape active node, triggered=%d before=%d after=%d", triggered, beforeActive, hits.Load())
+	}
+	eng, _ := reg.Get("n1")
+	if !eng.LastTickActive() || eng.Summary().ScrapeMode != "active" {
+		t.Fatalf("expected node to switch to active mode when traffic detected, active=%v mode=%s", eng.LastTickActive(), eng.Summary().ScrapeMode)
+	}
+}

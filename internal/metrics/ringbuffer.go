@@ -43,6 +43,7 @@ type rawTick struct {
 	DeltaExtPrefixQueries   float64
 	DeltaMmHits             float64
 	DeltaMmQueries          float64
+	DeltaToolCalls          float64
 	DeltaToolInvocations    float64
 	DeltaMfuFlops           float64
 	DeltaMfuReadBytes       float64
@@ -387,6 +388,7 @@ type WindowStats struct {
 	ExtPrefixQueries   float64
 	MmHits             float64
 	MmQueries          float64
+	ToolCalls          float64
 	ToolInvocations    float64
 	MfuFlops           float64
 	MfuReadBytes       float64
@@ -496,6 +498,7 @@ func (b *DualRingBuffer) aggregateWindowLocked(minTs int64) WindowStats {
 		stats.ExtPrefixQueries += t.DeltaExtPrefixQueries
 		stats.MmHits += t.DeltaMmHits
 		stats.MmQueries += t.DeltaMmQueries
+		stats.ToolCalls += t.DeltaToolCalls
 		stats.ToolInvocations += t.DeltaToolInvocations
 		stats.MfuFlops += t.DeltaMfuFlops
 		stats.MfuReadBytes += t.DeltaMfuReadBytes
@@ -581,6 +584,32 @@ func aggregateMinuteTicks(bucketTs int64, ticks []rawTick) MetricPoint {
 		sumDeltaPreempt                float64
 		sumPrefixHits, sumPrefixQ      float64
 		hasWaitingByReason             bool
+		sumDuration                    float64
+
+		// Spec decode minute accumulators
+		hasSpec        bool
+		specDrafts     float64
+		specDraftTok   float64
+		specAccTok     float64
+		specPerPos     = make(map[int]float64)
+
+		// Diagnostic minute accumulators
+		hasDiag                                                   bool
+		sumStop, sumLength, sumAbort, sumError, sumRep            float64
+		sumLocalComp, sumLocalCache, sumExtKv                     float64
+		sumToolCalls, sumToolInv                                  float64
+		sumMfuFlops, sumMfuRead, sumMfuWrite                      float64
+		sumH2, sumH4, sumH5, sumHReqBytes, sumHRespBytes          float64
+		sumProcCpu, sumGcCols                                     float64
+		sumPromptHist, cntPromptHist                              float64
+		sumGenHist, cntGenHist                                    float64
+		sumPrefillKv, cntPrefillKv                                float64
+		sumIterTok, cntIterTok                                    float64
+		sumRss, cntRss, sumOpenFds, maxFdsVal, cntFds             float64
+		hasCpuSample                                              bool
+		fallbackAvgPrompt, fallbackAvgGen, fallbackAvgPrefillKv   optMean
+		fallbackAvgIter, fallbackPromptP95, fallbackGenP95        optMean
+		fallbackHttpP50, fallbackHttpP95, fallbackCpuPct          optMean
 	)
 	ttftBuckets := make(map[float64]float64)
 	itlBuckets := make(map[float64]float64)
@@ -590,9 +619,17 @@ func aggregateMinuteTicks(bucketTs int64, ticks []rawTick) MetricPoint {
 	prefillBuckets := make(map[float64]float64)
 	decodeBuckets := make(map[float64]float64)
 	inferenceBuckets := make(map[float64]float64)
+	promptTokBuckets := make(map[float64]float64)
+	genTokBuckets := make(map[float64]float64)
+	httpDurBuckets := make(map[float64]float64)
 
 	for _, t := range ticks {
 		p := t.Point
+		if t.DurationSec > 0 {
+			sumDuration += t.DurationSec
+		} else {
+			sumDuration += 1.0
+		}
 		sumGen += p.GenTokPerSec
 		sumPrompt += p.PromptTokPerSec
 		sumReq += p.ReqPerSec
@@ -621,6 +658,84 @@ func aggregateMinuteTicks(bucketTs int64, ticks []rawTick) MetricPoint {
 		mergeBucketsInto(prefillBuckets, t.PrefillDeltaBuckets)
 		mergeBucketsInto(decodeBuckets, t.DecodeDeltaBuckets)
 		mergeBucketsInto(inferenceBuckets, t.InferenceDeltaBuckets)
+		mergeBucketsInto(promptTokBuckets, t.PromptTokDeltaBuckets)
+		mergeBucketsInto(genTokBuckets, t.GenTokDeltaBuckets)
+		mergeBucketsInto(httpDurBuckets, t.HttpDurDeltaBuckets)
+
+		if p.SpecDecode != nil && p.SpecDecode.Enabled {
+			hasSpec = true
+		}
+		specDrafts += t.DeltaSpecDrafts
+		specDraftTok += t.DeltaSpecDraftTokens
+		specAccTok += t.DeltaSpecAcceptedTokens
+		for pos, val := range t.DeltaSpecAcceptedPerPos {
+			specPerPos[pos] += val
+		}
+
+		if p.Diag != nil {
+			hasDiag = true
+			d := p.Diag
+			if d.RssBytes > 0 {
+				sumRss += d.RssBytes
+				cntRss++
+			}
+			if d.MaxFds > 0 || d.OpenFds > 0 {
+				sumOpenFds += d.OpenFds
+				if d.MaxFds > maxFdsVal {
+					maxFdsVal = d.MaxFds
+				}
+				cntFds++
+			}
+			if d.CpuPercent != nil {
+				hasCpuSample = true
+				fallbackCpuPct.add(d.CpuPercent)
+			}
+			fallbackAvgPrompt.add(d.AvgPromptTokens)
+			fallbackPromptP95.add(d.PromptTokensP95)
+			fallbackAvgGen.add(d.AvgGenTokens)
+			fallbackGenP95.add(d.GenTokensP95)
+			fallbackAvgPrefillKv.add(d.AvgPrefillKvComputed)
+			fallbackAvgIter.add(d.AvgIterTokens)
+			fallbackHttpP50.add(d.HttpDurationP50Ms)
+			fallbackHttpP95.add(d.HttpDurationP95Ms)
+		}
+
+		sumStop += t.DeltaReqStop
+		sumLength += t.DeltaReqLength
+		sumAbort += t.DeltaReqAbort
+		sumError += t.DeltaReqError
+		sumRep += t.DeltaReqRepetition
+		sumLocalComp += t.DeltaPromptLocalCompute
+		sumLocalCache += t.DeltaPromptLocalCache
+		sumExtKv += t.DeltaPromptExtKv
+		sumToolCalls += t.DeltaToolCalls
+		sumToolInv += t.DeltaToolInvocations
+		sumMfuFlops += t.DeltaMfuFlops
+		sumMfuRead += t.DeltaMfuReadBytes
+		sumMfuWrite += t.DeltaMfuWriteBytes
+		sumH2 += t.DeltaHttp2xx
+		sumH4 += t.DeltaHttp4xx
+		sumH5 += t.DeltaHttp5xx
+		sumHReqBytes += t.DeltaHttpReqBytes
+		sumHRespBytes += t.DeltaHttpRespBytes
+		sumProcCpu += t.DeltaProcessCpuSec
+		sumGcCols += t.DeltaGcCollections
+
+		sumPromptHist += t.DeltaPromptTokHistSum
+		cntPromptHist += t.DeltaPromptTokHistCount
+		sumGenHist += t.DeltaGenTokHistSum
+		cntGenHist += t.DeltaGenTokHistCount
+		sumPrefillKv += t.DeltaPrefillKvSum
+		cntPrefillKv += t.DeltaPrefillKvCount
+		sumIterTok += t.DeltaIterTokSum
+		cntIterTok += t.DeltaIterTokCount
+	}
+
+	if sumDuration < 1.0 {
+		sumDuration = n
+		if sumDuration < 1.0 {
+			sumDuration = 1.0
+		}
 	}
 
 	last := ticks[len(ticks)-1].Point
@@ -631,6 +746,97 @@ func aggregateMinuteTicks(bucketTs int64, ticks []rawTick) MetricPoint {
 	} else {
 		rate := clampPct(sumPrefixHits / sumPrefixQ * 100.0)
 		prefixPtr = &rate
+	}
+
+	var specSnap *SpecDecodeSnapshot
+	if hasSpec || specDrafts > 0 || specDraftTok > 0 {
+		if specDrafts > 0 || specDraftTok > 0 {
+			specWin := WindowStats{
+				SpecDrafts:         specDrafts,
+				SpecDraftTokens:    specDraftTok,
+				SpecAcceptedTokens: specAccTok,
+				SpecAcceptedPerPos: specPerPos,
+			}
+			specSnap = buildSpecDecodeSnapshot(specWin, sumDuration, false, 0, false, 0)
+		} else if last.SpecDecode != nil {
+			cp := *last.SpecDecode
+			specSnap = &cp
+		}
+	}
+
+	var diagSnap *DiagSnapshot
+	if hasDiag || sumStop+sumLength+sumAbort+sumError+sumRep > 0 || sumH2+sumH4+sumH5 > 0 || sumLocalComp+sumLocalCache+sumExtKv > 0 {
+		d := &DiagSnapshot{
+			DeltaStop:            sumStop,
+			DeltaLength:          sumLength,
+			DeltaAbort:           sumAbort,
+			DeltaError:           sumError,
+			DeltaRepetition:      sumRep,
+			AvgPromptTokens:      avgFromSumCount(sumPromptHist, cntPromptHist),
+			PromptTokensP95:      HistogramQuantileValue(0.95, promptTokBuckets),
+			AvgGenTokens:         avgFromSumCount(sumGenHist, cntGenHist),
+			GenTokensP95:         HistogramQuantileValue(0.95, genTokBuckets),
+			AvgPrefillKvComputed: avgFromSumCount(sumPrefillKv, cntPrefillKv),
+			AvgIterTokens:        avgFromSumCount(sumIterTok, cntIterTok),
+			IterStepsPerSec:      round2(cntIterTok / sumDuration),
+			DeltaLocalCompute:    sumLocalComp,
+			DeltaLocalCacheHit:   sumLocalCache,
+			DeltaExtKvTransfer:   sumExtKv,
+			DeltaToolCalls:       sumToolCalls,
+			DeltaToolInvocations: sumToolInv,
+			MfuTflopsPerGpu:      round2(sumMfuFlops / sumDuration / 1e12),
+			MfuReadGBPerSec:      round2(sumMfuRead / sumDuration / 1e9),
+			MfuWriteGBPerSec:     round2(sumMfuWrite / sumDuration / 1e9),
+			DeltaHttp2xx:         sumH2,
+			DeltaHttp4xx:         sumH4,
+			DeltaHttp5xx:         sumH5,
+			HttpReqPerSec:        round2((sumH2 + sumH4 + sumH5) / sumDuration),
+			HttpDurationP50Ms:    HistogramQuantileMs(0.50, httpDurBuckets),
+			HttpDurationP95Ms:    HistogramQuantileMs(0.95, httpDurBuckets),
+			HttpReqBytesPerSec:   round2(sumHReqBytes / sumDuration),
+			HttpRespBytesPerSec:  round2(sumHRespBytes / sumDuration),
+			GcCollectionsPerMin:  round2(sumGcCols / sumDuration * 60.0),
+		}
+		if d.AvgPromptTokens == nil {
+			d.AvgPromptTokens = fallbackAvgPrompt.avg()
+		}
+		if d.PromptTokensP95 == nil {
+			d.PromptTokensP95 = fallbackPromptP95.avg()
+		}
+		if d.AvgGenTokens == nil {
+			d.AvgGenTokens = fallbackAvgGen.avg()
+		}
+		if d.GenTokensP95 == nil {
+			d.GenTokensP95 = fallbackGenP95.avg()
+		}
+		if d.AvgPrefillKvComputed == nil {
+			d.AvgPrefillKvComputed = fallbackAvgPrefillKv.avg()
+		}
+		if d.AvgIterTokens == nil {
+			d.AvgIterTokens = fallbackAvgIter.avg()
+		}
+		if d.HttpDurationP50Ms == nil {
+			d.HttpDurationP50Ms = fallbackHttpP50.avg()
+		}
+		if d.HttpDurationP95Ms == nil {
+			d.HttpDurationP95Ms = fallbackHttpP95.avg()
+		}
+		if cntRss > 0 {
+			d.RssBytes = math.Round(sumRss / cntRss)
+		}
+		if cntFds > 0 {
+			d.OpenFds = round2(sumOpenFds / cntFds)
+			d.MaxFds = maxFdsVal
+		}
+		if hasCpuSample || sumProcCpu > 0 {
+			if sumProcCpu > 0 {
+				v := round2(sumProcCpu / sumDuration * 100.0)
+				d.CpuPercent = &v
+			} else {
+				d.CpuPercent = fallbackCpuPct.avg()
+			}
+		}
+		diagSnap = d
 	}
 
 	return MetricPoint{
@@ -667,6 +873,8 @@ func aggregateMinuteTicks(bucketTs int64, ticks []rawTick) MetricPoint {
 		DecodeP95Ms:        HistogramQuantileMs(0.95, decodeBuckets),
 		InferenceP50Ms:     HistogramQuantileMs(0.50, inferenceBuckets),
 		InferenceP95Ms:     HistogramQuantileMs(0.95, inferenceBuckets),
+		SpecDecode:         specSnap,
+		Diag:               diagSnap,
 	}
 }
 
