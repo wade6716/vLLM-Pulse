@@ -62,12 +62,20 @@ export function KvPreemptionPanel({ summary, points, range, nowMs }: KvPreemptio
     const color = kvThresholdColor(kvPct);
     const statusText = kvStatusLabel(kvPct);
     const detailColor = kvPct >= 70 ? color : '#F5F5F7';
+    // 固定 data item 的 id，避免跨阈值切换 statusText（name）时 ECharts data.diff 误判为新增项，
+    // 从而导致进度条与数值动画从 0 重新播放。
+    const gaugeDataItem: NonNullable<echarts.GaugeSeriesOption['data']>[number] & { id: string } = {
+      id: 'kv-cache-usage',
+      value: Number(kvPct.toFixed(1)),
+      name: statusText,
+    };
 
     return {
       animation: true,
       animationDurationUpdate: 450,
       series: [
         {
+          id: 'kv-cache-gauge',
           type: 'gauge',
           startAngle: 215,
           endAngle: -35,
@@ -113,7 +121,7 @@ export function KvPreemptionPanel({ summary, points, range, nowMs }: KvPreemptio
             color: detailColor,
             formatter: (v: number) => `${v.toFixed(1)}%`,
           },
-          data: [{ value: Number(kvPct.toFixed(1)), name: statusText }],
+          data: [gaugeDataItem],
         },
       ],
     };
