@@ -62,6 +62,15 @@ export function HistoryQueryModal({
     setCopyState('idle');
   }, [open, currentCustomRange]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
+
   if (!open) return null;
 
   const parseInputs = (): CustomTimeRange | null => {
@@ -125,29 +134,35 @@ export function HistoryQueryModal({
   };
 
   const storage = runtimeInfo?.storage;
-  const scrapeSec = runtimeInfo ? `${(runtimeInfo.scrapeIntervalMs / 1000).toFixed(runtimeInfo.scrapeIntervalMs % 1000 === 0 ? 0 : 1)}s` : '1s';
+  const scrapeSec = runtimeInfo
+    ? `${(runtimeInfo.scrapeIntervalMs / 1000).toFixed(runtimeInfo.scrapeIntervalMs % 1000 === 0 ? 0 : 1)}s`
+    : '1s';
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-md p-4">
-      <div
-        className="w-full max-w-lg rounded-2xl border border-white/15 shadow-2xl p-5"
-        style={{
-          background: 'rgba(28, 28, 30, 0.94)',
-          backdropFilter: 'blur(32px) saturate(180%)',
-        }}
-      >
-        <div className="flex items-center justify-between mb-3.5">
-          <div className="flex items-center gap-2">
-            <Calendar className="w-4 h-4 text-[#64D2FF]" />
-            <h2 className="text-sm font-semibold text-[#F5F5F7] tracking-tight">
-              历史时间范围查询与导出
-            </h2>
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center modal-backdrop p-4"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
+      <div role="dialog" aria-modal="true" className="modal-panel w-full max-w-lg p-5">
+        <div className="flex items-center justify-between gap-3 mb-4">
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-xl bg-[#0A84FF]/16 border border-[#0A84FF]/32 flex items-center justify-center text-[#64D2FF] shrink-0">
+              <Calendar className="w-4 h-4" />
+            </div>
+            <div>
+              <h2 className="text-sm font-semibold text-[#F5F5F7] tracking-tight">
+                历史时间范围查询与导出
+              </h2>
+              <p className="text-[11px] text-white/42">回放历史波形并支持一键导出 Markdown 诊断报告</p>
+            </div>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="关闭历史查询弹窗"
-            className="p-1.5 rounded-full bg-white/[0.06] hover:bg-white/[0.12] text-white/60 transition-colors cursor-pointer"
+            className="p-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.11] text-white/60 hover:text-[#F5F5F7] border border-white/[0.06] transition-colors cursor-pointer select-none"
           >
             <X className="w-3.5 h-3.5" />
           </button>
@@ -156,8 +171,10 @@ export function HistoryQueryModal({
         {/* 存储与频率状态栏 */}
         <div className="apple-subcard px-3.5 py-2.5 mb-3.5 flex items-center justify-between gap-3 text-[11px]">
           <div className="flex items-center gap-2 min-w-0">
-            <Database className={`w-3.5 h-3.5 shrink-0 ${storage?.enabled ? 'text-[#30D158]' : 'text-white/40'}`} />
-            <span className="text-white/75 truncate">
+            <Database
+              className={`w-3.5 h-3.5 shrink-0 ${storage?.enabled ? 'text-[#30D158]' : 'text-white/40'}`}
+            />
+            <span className="text-white/70 truncate">
               对象：<strong className="text-[#F5F5F7] font-medium">{activeNodeLabel}</strong>
             </span>
           </div>
@@ -175,15 +192,15 @@ export function HistoryQueryModal({
         </div>
 
         {/* 快捷时段 */}
-        <div className="mb-3.5">
-          <div className="text-[11px] text-white/50 mb-1.5">快捷时间段</div>
+        <div className="mb-3.5 select-none">
+          <div className="text-[11px] font-medium text-white/50 mb-1.5">快捷时间段</div>
           <div className="grid grid-cols-3 gap-1.5">
             {PRESETS.map((p) => (
               <button
                 key={p.label}
                 type="button"
                 onClick={() => applyPreset(p.ms)}
-                className="px-2.5 py-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.11] border border-white/[0.07] text-xs text-white/80 hover:text-[#F5F5F7] transition-colors cursor-pointer"
+                className="px-2.5 py-1.5 rounded-xl bg-white/[0.045] hover:bg-[#0A84FF]/14 border border-white/[0.07] hover:border-[#0A84FF]/35 text-xs text-white/80 hover:text-[#64D2FF] transition-all cursor-pointer"
               >
                 {p.label}
               </button>
@@ -194,38 +211,40 @@ export function HistoryQueryModal({
         {/* 自定义起止时间 */}
         <div className="grid grid-cols-2 gap-3 mb-3">
           <div>
-            <label className="block text-[11px] text-white/55 mb-1">开始时间</label>
+            <label className="block text-[11px] font-medium text-white/55 mb-1">开始时间</label>
             <input
               type="datetime-local"
               value={fromInput}
               onChange={(e) => setFromInput(e.target.value)}
-              className="w-full px-3 py-2 rounded-xl bg-white/[0.06] border border-white/10 text-xs text-[#F5F5F7] focus:outline-none focus:border-[#0A84FF] tabular-nums [color-scheme:dark]"
+              className="modal-input w-full px-3 py-2 rounded-xl text-xs text-[#F5F5F7] tabular-nums [color-scheme:dark]"
             />
           </div>
           <div>
-            <label className="block text-[11px] text-white/55 mb-1">结束时间</label>
+            <label className="block text-[11px] font-medium text-white/55 mb-1">结束时间</label>
             <input
               type="datetime-local"
               value={toInput}
               onChange={(e) => setToInput(e.target.value)}
-              className="w-full px-3 py-2 rounded-xl bg-white/[0.06] border border-white/10 text-xs text-[#F5F5F7] focus:outline-none focus:border-[#0A84FF] tabular-nums [color-scheme:dark]"
+              className="modal-input w-full px-3 py-2 rounded-xl text-xs text-[#F5F5F7] tabular-nums [color-scheme:dark]"
             />
           </div>
         </div>
 
         {!storage?.enabled && (
           <div className="mb-3 px-3 py-2 rounded-xl bg-[#FF9F0A]/10 border border-[#FF9F0A]/25 text-[11px] text-[#FFB340]">
-            当前未启用磁盘持久化（仅内存保存）；重启或重建容器时请配置 <code className="mono-nums">--data-dir</code> 或挂载 Docker <code className="mono-nums">/data</code> 卷。
+            当前未启用磁盘持久化（仅内存保存）；重启或重建容器时请配置{' '}
+            <code className="mono-nums">--data-dir</code> 或挂载 Docker{' '}
+            <code className="mono-nums">/data</code> 卷。
           </div>
         )}
 
         {error && (
-          <div className="mb-3 px-3 py-2 rounded-xl bg-[#FF453A]/15 border border-[#FF453A]/35 text-xs text-[#FF6961]">
+          <div className="mb-3 px-3 py-2 rounded-xl bg-[#FF453A]/14 border border-[#FF453A]/35 text-xs text-[#FF6961]">
             {error}
           </div>
         )}
 
-        <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/10">
+        <div className="flex items-center justify-between gap-2 pt-3 border-t border-white/[0.08] select-none">
           <div>
             {currentCustomRange && (
               <button
@@ -234,7 +253,7 @@ export function HistoryQueryModal({
                   onResetLive();
                   onClose();
                 }}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium text-white/70 hover:bg-white/[0.08] transition-colors cursor-pointer"
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-medium text-white/70 hover:text-[#F5F5F7] hover:bg-white/[0.08] transition-colors cursor-pointer"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
                 <span>返回实时</span>
@@ -250,7 +269,7 @@ export function HistoryQueryModal({
               className={`flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl text-xs font-medium border transition-colors cursor-pointer ${
                 copyState === 'copied'
                   ? 'bg-[#30D158]/20 text-[#30D158] border-[#30D158]/40'
-                  : 'bg-white/[0.07] hover:bg-white/[0.13] text-[#F5F5F7] border-white/10'
+                  : 'bg-white/[0.06] hover:bg-white/[0.11] text-[#F5F5F7] border-white/[0.1]'
               }`}
             >
               {copyState === 'copying' ? (
@@ -274,7 +293,7 @@ export function HistoryQueryModal({
             <button
               type="button"
               onClick={handleApply}
-              className="px-4 py-1.5 rounded-xl text-xs font-semibold bg-[#0A84FF] hover:bg-[#0A84FF]/90 text-white transition-colors cursor-pointer"
+              className="btn-primary-glass px-4 py-1.5 rounded-xl text-xs font-semibold text-white cursor-pointer"
             >
               应用查询
             </button>

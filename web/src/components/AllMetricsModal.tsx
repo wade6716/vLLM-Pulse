@@ -112,26 +112,26 @@ export function AllMetricsModal({ open, onClose, summary, activeNodeLabel }: All
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-md p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center modal-backdrop p-4"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="apple-card w-[94vw] max-w-6xl max-h-[88vh] flex flex-col overflow-hidden border border-white/[0.12]">
+      <div role="dialog" aria-modal="true" className="modal-panel w-[94vw] max-w-6xl max-h-[88vh] flex flex-col overflow-hidden">
         {/* 头部 */}
         <div className="flex items-center justify-between gap-3 px-5 py-3.5 border-b border-white/[0.08] shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 rounded-xl bg-[#0A84FF]/15 border border-[#0A84FF]/30 flex items-center justify-center text-[#64D2FF] shrink-0">
+            <div className="w-8 h-8 rounded-xl bg-[#0A84FF]/16 border border-[#0A84FF]/32 flex items-center justify-center text-[#64D2FF] shrink-0">
               <LayoutGrid className="w-4 h-4" />
             </div>
             <div className="min-w-0">
               <div className="flex items-center gap-2">
-                <h2 className="text-sm font-semibold text-[#F5F5F7]">全量指标全景视图</h2>
-                <span className="px-2 py-0.5 rounded-full bg-white/[0.06] text-[11px] text-white/75 truncate max-w-[260px]">
+                <h2 className="text-sm font-semibold text-[#F5F5F7] tracking-tight">全量指标全景视图</h2>
+                <span className="px-2 py-0.5 rounded-full bg-white/[0.06] border border-white/[0.07] text-[11px] text-white/75 truncate max-w-[260px]">
                   {activeNodeLabel}
                 </span>
               </div>
-              <p className="text-[11px] text-white/45 truncate">
+              <p className="text-[11px] text-white/42 truncate">
                 实时展示当前 /metrics 接口采集到的全部推理、缓存、延迟、工作负载、HTTP 网关及进程运行时指标
               </p>
             </div>
@@ -141,23 +141,23 @@ export function AllMetricsModal({ open, onClose, summary, activeNodeLabel }: All
             type="button"
             onClick={onClose}
             aria-label="关闭全景视图"
-            className="p-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-white/70 hover:text-white transition-colors cursor-pointer select-none"
+            className="p-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.11] text-white/65 hover:text-[#F5F5F7] border border-white/[0.06] transition-colors cursor-pointer select-none"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         {/* 分类过滤栏 */}
-        <div className="px-5 py-2.5 border-b border-white/[0.06] flex items-center gap-1.5 overflow-x-auto shrink-0 select-none">
+        <div className="px-5 py-2.5 border-b border-white/[0.06] flex items-center gap-1.5 overflow-x-auto shrink-0 select-none bg-black/20">
           {CATEGORIES.map((c) => (
             <button
               key={c.id}
               type="button"
               onClick={() => setCat(c.id)}
-              className={`px-3 py-1 rounded-full text-xs font-medium transition-all cursor-pointer shrink-0 ${
+              className={`px-3 py-1 rounded-lg text-xs font-medium transition-all cursor-pointer shrink-0 border ${
                 cat === c.id
-                  ? 'bg-[#0A84FF]/25 text-[#64D2FF] border border-[#0A84FF]/40'
-                  : 'bg-white/[0.05] text-white/60 border border-white/[0.06] hover:bg-white/[0.10] hover:text-white/90'
+                  ? 'bg-[#0A84FF]/22 text-[#64D2FF] border-[#0A84FF]/42 shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]'
+                  : 'bg-white/[0.04] text-white/58 border-white/[0.06] hover:bg-white/[0.09] hover:text-white/90'
               }`}
             >
               {c.label}

@@ -1,5 +1,16 @@
 @import "tailwindcss";
 
+:root {
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text",
+    "Segoe UI", "HarmonyOS Sans SC", "MiSans", "PingFang SC", "Hiragino Sans GB",
+    "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+  --font-display: "Inter", "SF Pro Display", "Segoe UI Variable Display", -apple-system,
+    BlinkMacSystemFont, "Segoe UI", "HarmonyOS Sans SC", "MiSans", "PingFang SC",
+    "Microsoft YaHei UI", sans-serif;
+  --font-mono: "JetBrains Mono", "SF Mono", "Cascadia Code", ui-monospace, SFMono-Regular,
+    Menlo, Monaco, Consolas, monospace;
+}
+
 @layer base {
   html,
   body,
@@ -9,80 +20,284 @@
     overflow: hidden;
     margin: 0;
     padding: 0;
-    background-color: #000000;
+    background-color: #050608;
     color: #F5F5F7;
-    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
   }
 }
 
 .tabular-nums {
-  font-variant-numeric: tabular-nums;
+  font-variant-numeric: tabular-nums lining-nums;
+}
+
+.metric-display {
+  font-family: var(--font-display);
+  font-variant-numeric: tabular-nums lining-nums;
+  font-feature-settings: "tnum" 1, "cv01" 1, "ss01" 1;
+  letter-spacing: -0.032em;
 }
 
 .mono-nums {
-  font-family: "SF Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
 }
 
+/* 多层景深黑曜石背景 + 极细暗色点阵纹理 */
 .apple-canvas {
-  background-color: #000000;
+  position: relative;
+  background-color: #050608;
   background-image:
-    radial-gradient(ellipse 75% 45% at 50% -12%, rgba(10, 132, 255, 0.11), transparent 70%),
-    radial-gradient(ellipse 50% 35% at 85% 110%, rgba(94, 92, 230, 0.06), transparent 65%);
+    radial-gradient(ellipse 78% 42% at 50% -14%, rgba(56, 139, 253, 0.14), transparent 72%),
+    radial-gradient(ellipse 46% 36% at 12% 108%, rgba(48, 209, 88, 0.055), transparent 68%),
+    radial-gradient(ellipse 48% 36% at 88% 108%, rgba(94, 92, 230, 0.085), transparent 68%),
+    radial-gradient(rgba(255, 255, 255, 0.036) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 100% 100%, 24px 24px;
+  background-position: 0 0, 0 0, 0 0, 12px 12px;
 }
 
 .apple-canvas-alert {
-  background-color: #000000;
+  position: relative;
+  background-color: #060507;
   background-image:
-    radial-gradient(ellipse 75% 45% at 50% -12%, rgba(255, 69, 58, 0.14), transparent 70%),
-    radial-gradient(ellipse 50% 35% at 85% 110%, rgba(255, 159, 10, 0.06), transparent 65%);
+    radial-gradient(ellipse 80% 44% at 50% -12%, rgba(255, 69, 58, 0.18), transparent 72%),
+    radial-gradient(ellipse 50% 35% at 86% 110%, rgba(255, 159, 10, 0.08), transparent 65%),
+    radial-gradient(rgba(255, 120, 110, 0.035) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 24px 24px;
+  background-position: 0 0, 0 0, 12px 12px;
 }
 
+/* Linear / Raycast 级黑曜石高光玻璃卡片 */
 .apple-card {
-  background: rgba(28, 28, 30, 0.78);
-  backdrop-filter: blur(24px) saturate(160%);
-  -webkit-backdrop-filter: blur(24px) saturate(160%);
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  position: relative;
+  background:
+    linear-gradient(
+      180deg,
+      rgba(255, 255, 255, 0.044) 0%,
+      rgba(255, 255, 255, 0.01) 30%,
+      rgba(255, 255, 255, 0) 100%
+    ),
+    rgba(16, 18, 23, 0.82);
+  backdrop-filter: blur(26px) saturate(165%);
+  -webkit-backdrop-filter: blur(26px) saturate(165%);
+  border: 1px solid rgba(255, 255, 255, 0.078);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.07),
-    0 12px 32px rgba(0, 0, 0, 0.45);
+    inset 0 1px 0 rgba(255, 255, 255, 0.085),
+    0 14px 36px -10px rgba(0, 0, 0, 0.65);
   border-radius: 18px;
+  transition: border-color 0.22s ease, box-shadow 0.22s ease, background-color 0.22s ease;
+}
+
+.apple-card::before {
+  content: "";
+  position: absolute;
+  inset: 0 12% auto 12%;
+  height: 1px;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(255, 255, 255, 0.22) 38%,
+    rgba(255, 255, 255, 0.22) 62%,
+    transparent
+  );
+  pointer-events: none;
+  z-index: 1;
+}
+
+.apple-card:hover {
+  border-color: rgba(255, 255, 255, 0.115);
+}
+
+/* 克制的指标主题色顶部微光 */
+.card-glow-green {
+  background:
+    radial-gradient(ellipse 85% 55% at 24% -12%, rgba(48, 209, 88, 0.085), transparent 72%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.042) 0%, rgba(255, 255, 255, 0.008) 32%, transparent 100%),
+    rgba(16, 18, 23, 0.84);
+}
+.card-glow-green::before {
+  background: linear-gradient(90deg, transparent, rgba(48, 209, 88, 0.42) 36%, rgba(255, 255, 255, 0.18) 68%, transparent);
+}
+
+.card-glow-blue {
+  background:
+    radial-gradient(ellipse 85% 55% at 24% -12%, rgba(10, 132, 255, 0.095), transparent 72%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.042) 0%, rgba(255, 255, 255, 0.008) 32%, transparent 100%),
+    rgba(16, 18, 23, 0.84);
+}
+.card-glow-blue::before {
+  background: linear-gradient(90deg, transparent, rgba(10, 132, 255, 0.45) 36%, rgba(255, 255, 255, 0.18) 68%, transparent);
+}
+
+.card-glow-cyan {
+  background:
+    radial-gradient(ellipse 85% 55% at 24% -12%, rgba(90, 200, 250, 0.085), transparent 72%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.042) 0%, rgba(255, 255, 255, 0.008) 32%, transparent 100%),
+    rgba(16, 18, 23, 0.84);
+}
+.card-glow-cyan::before {
+  background: linear-gradient(90deg, transparent, rgba(100, 210, 255, 0.4) 36%, rgba(255, 255, 255, 0.18) 68%, transparent);
 }
 
 .apple-card-warn {
   background:
-    radial-gradient(ellipse 90% 60% at 50% 0%, rgba(255, 159, 10, 0.07), transparent 70%),
-    rgba(28, 28, 30, 0.82);
-  border-color: rgba(255, 159, 10, 0.38);
+    radial-gradient(ellipse 90% 60% at 50% -8%, rgba(255, 159, 10, 0.12), transparent 72%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.04) 0%, transparent 32%),
+    rgba(19, 18, 20, 0.86);
+  border-color: rgba(255, 159, 10, 0.36);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 190, 80, 0.16),
+    0 14px 36px -10px rgba(0, 0, 0, 0.65),
+    0 0 24px -10px rgba(255, 159, 10, 0.22);
+}
+.apple-card-warn::before {
+  background: linear-gradient(90deg, transparent, rgba(255, 179, 64, 0.58) 50%, transparent);
 }
 
 .apple-card-crit {
   background:
-    radial-gradient(ellipse 90% 60% at 50% 0%, rgba(255, 69, 58, 0.09), transparent 70%),
-    rgba(28, 28, 30, 0.84);
-  border-color: rgba(255, 69, 58, 0.48);
+    radial-gradient(ellipse 90% 60% at 50% -8%, rgba(255, 69, 58, 0.15), transparent 72%),
+    linear-gradient(180deg, rgba(255, 255, 255, 0.04) 0%, transparent 32%),
+    rgba(21, 16, 19, 0.88);
+  border-color: rgba(255, 69, 58, 0.46);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 110, 100, 0.2),
+    0 14px 36px -10px rgba(0, 0, 0, 0.68),
+    0 0 28px -10px rgba(255, 69, 58, 0.28);
+}
+.apple-card-crit::before {
+  background: linear-gradient(90deg, transparent, rgba(255, 105, 97, 0.68) 50%, transparent);
 }
 
 .apple-subcard {
-  background: rgba(255, 255, 255, 0.04);
-  border: 1px solid rgba(255, 255, 255, 0.055);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.042) 0%, rgba(255, 255, 255, 0.022) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.062);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.045);
   border-radius: 12px;
 }
 
 .apple-segmented {
-  background: rgba(255, 255, 255, 0.06);
-  border: 1px solid rgba(255, 255, 255, 0.06);
+  background: rgba(0, 0, 0, 0.34);
+  border: 1px solid rgba(255, 255, 255, 0.072);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.35);
   border-radius: 10px;
   padding: 2px;
 }
 
 .apple-segmented-active {
-  background: rgba(255, 255, 255, 0.15);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.16) 0%, rgba(255, 255, 255, 0.105) 100%);
   box-shadow:
-    0 1px 3px rgba(0, 0, 0, 0.35),
-    inset 0 1px 0 rgba(255, 255, 255, 0.12);
+    0 1px 3px rgba(0, 0, 0, 0.45),
+    inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+
+.apple-toolbar-group {
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.075);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  border-radius: 10px;
+}
+
+/* 统一弹窗与浮层材质 + 动效 */
+.modal-backdrop {
+  background: rgba(2, 4, 8, 0.72);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  animation: backdrop-in 160ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.modal-panel {
+  position: relative;
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.05) 0%, rgba(255, 255, 255, 0.01) 24%, transparent 100%),
+    rgba(19, 21, 27, 0.94);
+  backdrop-filter: blur(36px) saturate(180%);
+  -webkit-backdrop-filter: blur(36px) saturate(180%);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 28px 64px -12px rgba(0, 0, 0, 0.82);
+  border-radius: 20px;
+  animation: modal-in 180ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.modal-panel::before {
+  content: "";
+  position: absolute;
+  inset: 0 10% auto 10%;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.28), transparent);
+  pointer-events: none;
+}
+
+.modal-input {
+  background: rgba(0, 0, 0, 0.34);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.28);
+  transition: border-color 0.18s ease, box-shadow 0.18s ease, background-color 0.18s ease;
+}
+
+.modal-input:focus {
+  outline: none;
+  background: rgba(0, 0, 0, 0.45);
+  border-color: rgba(10, 132, 255, 0.75);
+  box-shadow:
+    inset 0 1px 2px rgba(0, 0, 0, 0.25),
+    0 0 0 3px rgba(10, 132, 255, 0.18);
+}
+
+.btn-primary-glass {
+  background: linear-gradient(180deg, #1E90FF 0%, #0A84FF 100%);
+  border: 1px solid rgba(100, 210, 255, 0.35);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    0 4px 14px -4px rgba(10, 132, 255, 0.55);
+  transition: filter 0.16s ease, transform 0.12s ease, opacity 0.16s ease;
+}
+
+.btn-primary-glass:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.btn-primary-glass:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+@keyframes backdrop-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes modal-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes popover-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-popover-in {
+  animation: popover-in 140ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 @keyframes live-breathe {
@@ -92,7 +307,7 @@
     box-shadow: 0 0 0 0 rgba(48, 209, 88, 0.55);
   }
   50% {
-    opacity: 0.78;
+    opacity: 0.8;
     transform: scale(1.1);
     box-shadow: 0 0 0 5px rgba(48, 209, 88, 0);
   }
@@ -117,14 +332,18 @@
   animation: preemption-ripple 1.25s cubic-bezier(0, 0, 0.2, 1) infinite;
 }
 
-/* 仅用于内部事件列表的克制滚动条 */
+/* 仅用于内部事件列表与弹窗的克制滚动条 */
 .noc-inner-scroll::-webkit-scrollbar {
-  width: 4px;
+  width: 5px;
+  height: 5px;
 }
 .noc-inner-scroll::-webkit-scrollbar-track {
   background: transparent;
 }
 .noc-inner-scroll::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.14);
   border-radius: 999px;
+}
+.noc-inner-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.24);
 }

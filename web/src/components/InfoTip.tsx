@@ -1,4 +1,4 @@
-import { HelpCircle } from 'lucide-react';
+import { Info } from 'lucide-react';
 import { useCallback, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 
@@ -9,7 +9,7 @@ interface InfoTipProps {
   className?: string;
 }
 
-const TOOLTIP_WIDTH = 304;
+const TOOLTIP_WIDTH = 312;
 const VIEWPORT_MARGIN = 12;
 
 export function InfoTip({ title, formula, description, className = '' }: InfoTipProps) {
@@ -27,7 +27,7 @@ export function InfoTip({ title, formula, description, className = '' }: InfoTip
     const rect = el.getBoundingClientRect();
     const maxLeft = Math.max(VIEWPORT_MARGIN, window.innerWidth - TOOLTIP_WIDTH - VIEWPORT_MARGIN);
     const left = Math.min(Math.max(VIEWPORT_MARGIN, rect.left + rect.width / 2 - TOOLTIP_WIDTH / 2), maxLeft);
-    const placeAbove = rect.bottom + 155 > window.innerHeight;
+    const placeAbove = rect.bottom + 165 > window.innerHeight;
     const top = placeAbove ? rect.top - 8 : rect.bottom + 8;
     setCoords({ left, top, above: placeAbove });
   }, []);
@@ -51,9 +51,9 @@ export function InfoTip({ title, formula, description, className = '' }: InfoTip
         onMouseLeave={handleClose}
         onFocus={handleOpen}
         onBlur={handleClose}
-        className={`inline-flex items-center justify-center rounded-full p-0.5 text-white/30 hover:text-white/80 focus:outline-none focus:text-white/85 transition-colors cursor-help shrink-0 ${className}`}
+        className={`inline-flex items-center justify-center rounded-full p-0.5 text-white/20 group-hover:text-white/45 hover:!text-[#64D2FF] hover:bg-[#0A84FF]/12 focus:outline-none focus:text-[#64D2FF] transition-all duration-150 cursor-help shrink-0 select-none ${className}`}
       >
-        <HelpCircle className="w-3.5 h-3.5" />
+        <Info className="w-3 h-3 stroke-[1.85]" />
       </button>
 
       {open &&
@@ -68,22 +68,39 @@ export function InfoTip({ title, formula, description, className = '' }: InfoTip
               transform: coords.above ? 'translateY(-100%)' : 'none',
               zIndex: 9999,
               pointerEvents: 'none',
-              background: 'rgba(38, 38, 42, 0.90)',
-              backdropFilter: 'blur(28px) saturate(180%)',
-              WebkitBackdropFilter: 'blur(28px) saturate(180%)',
-              border: '1px solid rgba(255, 255, 255, 0.14)',
-              borderRadius: '14px',
-              boxShadow: '0 20px 48px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.12)',
             }}
-            className="px-3.5 py-3 text-left"
           >
-            <div className="text-xs font-semibold text-[#F5F5F7] tracking-tight">{title}</div>
-            {formula && (
-              <div className="inline-block mt-1.5 px-2 py-0.5 rounded-md bg-white/[0.07] text-[10px] mono-nums text-[#64D2FF] break-all">
-                {formula}
+            <div
+              className="relative px-3.5 py-3 text-left rounded-[14px] animate-popover-in"
+              style={{
+                background:
+                  'linear-gradient(180deg, rgba(255, 255, 255, 0.055) 0%, rgba(255, 255, 255, 0.01) 30%, transparent 100%), rgba(22, 24, 30, 0.94)',
+                backdropFilter: 'blur(30px) saturate(180%)',
+                WebkitBackdropFilter: 'blur(30px) saturate(180%)',
+                border: '1px solid rgba(255, 255, 255, 0.13)',
+                boxShadow:
+                  '0 22px 50px -8px rgba(0, 0, 0, 0.78), inset 0 1px 0 rgba(255, 255, 255, 0.14)',
+              }}
+            >
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-x-[14%] top-0 h-px"
+                style={{
+                  background:
+                    'linear-gradient(90deg, transparent, rgba(100, 210, 255, 0.45), transparent)',
+                }}
+              />
+              <div className="flex items-center gap-2">
+                <span className="w-0.5 h-3 rounded-full bg-gradient-to-b from-[#64D2FF] to-[#0A84FF] shrink-0" />
+                <div className="text-xs font-semibold text-[#F5F5F7] tracking-tight">{title}</div>
               </div>
-            )}
-            <p className="text-[11.5px] leading-relaxed text-white/75 mt-2">{description}</p>
+              {formula && (
+                <div className="inline-block mt-2 px-2 py-1 rounded-lg bg-black/40 border border-white/[0.08] text-[10px] mono-nums text-[#64D2FF] break-all leading-snug">
+                  {formula}
+                </div>
+              )}
+              <p className="text-[11.5px] leading-relaxed text-white/75 mt-2">{description}</p>
+            </div>
           </div>,
           document.body,
         )}

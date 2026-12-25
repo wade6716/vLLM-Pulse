@@ -1,3 +1,9 @@
+export const CHART_FONT_FAMILY =
+  '"Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable Text", "Segoe UI", "HarmonyOS Sans SC", "MiSans", "PingFang SC", "Microsoft YaHei UI", sans-serif';
+
+export const CHART_DISPLAY_FONT_FAMILY =
+  '"Inter", "SF Pro Display", "Segoe UI Variable Display", -apple-system, BlinkMacSystemFont, "Segoe UI", "HarmonyOS Sans SC", "PingFang SC", sans-serif';
+
 export function formatRate(val: number | undefined | null): string {
   if (val === undefined || val === null || Number.isNaN(val)) return '--';
   if (val >= 1000) return val.toLocaleString('en-US', { maximumFractionDigits: 0 });

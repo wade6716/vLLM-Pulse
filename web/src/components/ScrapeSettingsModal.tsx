@@ -94,33 +94,29 @@ export function ScrapeSettingsModal({ open, onClose, current, onSave }: ScrapeSe
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 backdrop-blur-md p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center modal-backdrop p-4"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div
-        className="w-full max-w-lg rounded-2xl border border-white/15 shadow-2xl p-5"
-        style={{
-          background: 'rgba(28, 28, 30, 0.94)',
-          backdropFilter: 'blur(32px) saturate(180%)',
-        }}
-      >
-        <div className="flex items-center justify-between mb-4">
-          <div className="flex items-center gap-2">
-            <div className="w-7 h-7 rounded-xl bg-[#0A84FF]/20 border border-[#0A84FF]/35 flex items-center justify-center text-[#64D2FF]">
-              <SlidersHorizontal className="w-3.5 h-3.5" />
+      <div role="dialog" aria-modal="true" className="modal-panel w-full max-w-lg p-5">
+        <div className="flex items-center justify-between gap-3 mb-4">
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-xl bg-[#0A84FF]/16 border border-[#0A84FF]/32 flex items-center justify-center text-[#64D2FF] shrink-0">
+              <SlidersHorizontal className="w-4 h-4" />
             </div>
             <div>
-              <h2 className="text-sm font-semibold text-[#F5F5F7] tracking-tight">/metrics 采集频率与自适应策略</h2>
-              <p className="text-[11px] text-white/45">实时热更新生效，有挂载 --data-dir 时自动持久化保存</p>
+              <h2 className="text-sm font-semibold text-[#F5F5F7] tracking-tight">
+                /metrics 采集频率与自适应策略
+              </h2>
+              <p className="text-[11px] text-white/42">实时热更新生效，有挂载 --data-dir 时自动持久化保存</p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="关闭采集设置"
-            className="p-1.5 rounded-full bg-white/[0.06] hover:bg-white/[0.12] text-white/60 transition-colors cursor-pointer select-none"
+            className="p-1.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.11] text-white/60 hover:text-[#F5F5F7] border border-white/[0.06] transition-colors cursor-pointer select-none"
           >
             <X className="w-3.5 h-3.5" />
           </button>
@@ -132,7 +128,7 @@ export function ScrapeSettingsModal({ open, onClose, current, onSave }: ScrapeSe
             <div className="flex items-center justify-between gap-2">
               <div>
                 <div className="text-xs font-medium text-[#F5F5F7]">活跃采集间隔</div>
-                <div className="text-[11px] text-white/45">检测到运行中/排队请求或新增 Token 时的请求频率</div>
+                <div className="text-[11px] text-white/42">检测到运行中/排队请求或新增 Token 时的请求频率</div>
               </div>
               <div className="flex items-center gap-1.5 shrink-0">
                 <input
@@ -143,7 +139,7 @@ export function ScrapeSettingsModal({ open, onClose, current, onSave }: ScrapeSe
                   value={intervalMs}
                   onChange={(e) => setIntervalMs(Number(e.target.value))}
                   aria-label="活跃采集间隔毫秒"
-                  className="w-20 px-2.5 py-1 rounded-lg bg-white/[0.07] border border-white/15 text-xs text-right text-[#F5F5F7] tabular-nums focus:outline-none focus:border-[#0A84FF]"
+                  className="modal-input w-20 px-2.5 py-1 rounded-lg text-xs text-right text-[#F5F5F7] tabular-nums"
                 />
                 <span className="text-[11px] text-white/45">ms</span>
               </div>
@@ -154,10 +150,10 @@ export function ScrapeSettingsModal({ open, onClose, current, onSave }: ScrapeSe
                   key={p.ms}
                   type="button"
                   onClick={() => setIntervalMs(p.ms)}
-                  className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-colors cursor-pointer ${
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-all cursor-pointer ${
                     intervalMs === p.ms
-                      ? 'bg-[#0A84FF]/25 border-[#0A84FF]/45 text-[#64D2FF]'
-                      : 'bg-white/[0.04] border-white/[0.08] text-white/65 hover:bg-white/[0.09]'
+                      ? 'bg-[#0A84FF]/22 border-[#0A84FF]/45 text-[#64D2FF]'
+                      : 'bg-white/[0.04] border-white/[0.07] text-white/60 hover:bg-white/[0.09] hover:text-white/90'
                   }`}
                 >
                   {p.label}
@@ -173,7 +169,7 @@ export function ScrapeSettingsModal({ open, onClose, current, onSave }: ScrapeSe
                 <Zap className={`w-4 h-4 mt-0.5 shrink-0 ${adaptive ? 'text-[#5AC8FA]' : 'text-white/30'}`} />
                 <div>
                   <div className="text-xs font-medium text-[#F5F5F7]">无有效请求时自动降频</div>
-                  <div className="text-[11px] text-white/45">
+                  <div className="text-[11px] text-white/42">
                     节点连续空闲后自动放慢 `/metrics` 轮询；一旦有请求或 Token 增量立即恢复活跃间隔
                   </div>
                 </div>
@@ -184,7 +180,9 @@ export function ScrapeSettingsModal({ open, onClose, current, onSave }: ScrapeSe
                 aria-checked={adaptive}
                 onClick={() => setAdaptive((v) => !v)}
                 className={`relative w-10 h-5.5 rounded-full transition-colors cursor-pointer shrink-0 select-none ${
-                  adaptive ? 'bg-[#30D158]' : 'bg-white/15'
+                  adaptive
+                    ? 'bg-[#30D158] shadow-[0_0_12px_-2px_rgba(48,209,88,0.6)]'
+                    : 'bg-white/15'
                 }`}
               >
                 <span
@@ -205,10 +203,10 @@ export function ScrapeSettingsModal({ open, onClose, current, onSave }: ScrapeSe
                         key={p.ms}
                         type="button"
                         onClick={() => setIdleIntervalMs(Math.max(intervalMs, p.ms))}
-                        className={`px-2 py-1 rounded-lg text-[11px] font-medium border transition-colors cursor-pointer ${
+                        className={`px-2 py-1 rounded-lg text-[11px] font-medium border transition-all cursor-pointer ${
                           idleIntervalMs === p.ms
                             ? 'bg-[#5AC8FA]/20 border-[#5AC8FA]/40 text-[#64D2FF]'
-                            : 'bg-white/[0.04] border-white/[0.08] text-white/60 hover:bg-white/[0.09]'
+                            : 'bg-white/[0.04] border-white/[0.07] text-white/60 hover:bg-white/[0.09] hover:text-white/90'
                         }`}
                       >
                         {p.label}
@@ -225,10 +223,10 @@ export function ScrapeSettingsModal({ open, onClose, current, onSave }: ScrapeSe
                         key={p.sec}
                         type="button"
                         onClick={() => setIdleAfterSec(p.sec)}
-                        className={`px-2 py-1 rounded-lg text-[11px] font-medium border transition-colors cursor-pointer ${
+                        className={`px-2 py-1 rounded-lg text-[11px] font-medium border transition-all cursor-pointer ${
                           idleAfterSec === p.sec
                             ? 'bg-[#5AC8FA]/20 border-[#5AC8FA]/40 text-[#64D2FF]'
-                            : 'bg-white/[0.04] border-white/[0.08] text-white/60 hover:bg-white/[0.09]'
+                            : 'bg-white/[0.04] border-white/[0.07] text-white/60 hover:bg-white/[0.09] hover:text-white/90'
                         }`}
                       >
                         {p.label}
@@ -241,23 +239,23 @@ export function ScrapeSettingsModal({ open, onClose, current, onSave }: ScrapeSe
           </div>
 
           {error && (
-            <div className="px-3.5 py-2 rounded-xl bg-[#FF453A]/15 border border-[#FF453A]/35 text-xs text-[#FF6961]">
+            <div className="px-3.5 py-2 rounded-xl bg-[#FF453A]/14 border border-[#FF453A]/35 text-xs text-[#FF6961]">
               {error}
             </div>
           )}
 
-          <div className="flex justify-end gap-2 pt-1 select-none">
+          <div className="flex justify-end gap-2 pt-2 border-t border-white/[0.08] select-none">
             <button
               type="button"
               onClick={onClose}
-              className="px-3.5 py-1.5 rounded-xl text-xs font-medium text-white/70 hover:bg-white/[0.08] transition-colors cursor-pointer"
+              className="px-3.5 py-1.5 rounded-xl text-xs font-medium text-white/65 hover:text-[#F5F5F7] hover:bg-white/[0.08] transition-colors cursor-pointer"
             >
               取消
             </button>
             <button
               type="submit"
               disabled={submitting}
-              className="px-4 py-1.5 rounded-xl text-xs font-semibold bg-[#0A84FF] hover:bg-[#0A84FF]/90 text-white disabled:opacity-50 transition-colors cursor-pointer"
+              className="btn-primary-glass px-4 py-1.5 rounded-xl text-xs font-semibold text-white disabled:opacity-50 cursor-pointer"
             >
               {submitting ? '应用中...' : '应用配置'}
             </button>
