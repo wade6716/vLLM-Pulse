@@ -28,6 +28,7 @@ type PersistedState struct {
 	SavedAtMs      int64                                 `json:"savedAtMs"`
 	Nodes          map[string]metrics.NodePersistedState `json:"nodes"`
 	DynamicNodes   []config.NodeConfig                   `json:"dynamicNodes,omitempty"`
+	NodeOverrides  map[string]metrics.NodeOverride       `json:"nodeOverrides,omitempty"`
 	ScrapeSettings *metrics.ScrapeSettings               `json:"scrapeSettings,omitempty"`
 }
 

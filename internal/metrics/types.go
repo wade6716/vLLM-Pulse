@@ -1,5 +1,7 @@
 package metrics
 
+import "github.com/wade6716/vllm-pulse/internal/config"
+
 // SpecDecodePosRate represents acceptance rate (0..100%) for a single draft token position.
 type SpecDecodePosRate struct {
 	Position       int     `json:"position"`
@@ -314,6 +316,7 @@ type NodeSummary struct {
 	LastError         string       `json:"lastError,omitempty"`
 	HasSpecDecode     bool         `json:"hasSpecDecode"`
 	Dynamic           bool         `json:"dynamic"`
+	HasAuth           bool         `json:"hasAuth,omitempty"`
 	AlertLevel        string       `json:"alertLevel"` // normal | warn | critical
 	AlertReasons      []string     `json:"alertReasons,omitempty"`
 	LastPreemptionTs  int64        `json:"lastPreemptionTs,omitempty"`
@@ -367,6 +370,13 @@ type RuntimeInfo struct {
 	Scrape           ScrapeSettings `json:"scrape"`
 	RetentionSec     int64          `json:"retentionSec"`
 	Storage          StorageStats   `json:"storage"`
+}
+
+// NodeOverride persists runtime UI edits made to a static (--target / --config) node.
+type NodeOverride struct {
+	Config   config.NodeConfig `json:"config"`
+	BaseName string            `json:"baseName"`
+	BaseURL  string            `json:"baseUrl"`
 }
 
 // NodePersistedState stores crash-safe recent state for fast restart hydration.

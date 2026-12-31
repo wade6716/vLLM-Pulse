@@ -238,6 +238,7 @@ flowchart LR
 | `GET /api/snapshot?node={id\|all}&from={ms}&to={ms}` | 按自定义起止时间戳（毫秒，跨度最长 7 天）查询历史区间指标 |
 | `GET /api/stream` | SSE 长连接（`event: tick`），每秒推送全节点与集群最新状态帧 |
 | `POST /api/nodes` | 运行时动态添加临时监控节点（请求体 `{ name, url, headers }`） |
+| `PUT /api/nodes/{id}` | 运行时在线编辑监控节点名称、URL 与鉴权请求头（自动重连并保留历史趋势） |
 | `DELETE /api/nodes/{id}` | 运行时移除动态添加的临时监控节点 |
 
 ---

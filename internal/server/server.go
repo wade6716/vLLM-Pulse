@@ -69,6 +69,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/health", s.handleHealth)
 	s.mux.HandleFunc("GET /api/nodes", s.handleListNodes)
 	s.mux.HandleFunc("POST /api/nodes", s.handleAddNode)
+	s.mux.HandleFunc("PUT /api/nodes/{id}", s.handleUpdateNode)
 	s.mux.HandleFunc("DELETE /api/nodes/{id}", s.handleDeleteNode)
 	s.mux.HandleFunc("GET /api/snapshot", s.handleSnapshot)
 	s.mux.HandleFunc("GET /api/settings/scrape", s.handleGetScrapeSettings)
@@ -150,7 +151,7 @@ func (s *Server) handleAddNode(w http.ResponseWriter, r *http.Request) {
 		ID:      id,
 		Name:    name,
 		URL:     normalizedURL,
-		Headers: req.Headers,
+		Headers: sanitizeHeaders(req.Headers),
 	}
 
 	summary, err := s.collector.AddAndStart(nodeCfg, true)
@@ -161,7 +162,135 @@ func (s *Server) handleAddNode(w http.ResponseWriter, r *http.Request) {
 	if s.onStateChange != nil {
 		s.onStateChange()
 	}
+	if s.sseHub != nil {
+		s.sseHub.BroadcastNow()
+	}
 	writeJSON(w, http.StatusCreated, summary)
+}
+
+type updateNodeRequest struct {
+	Name      string            `json:"name"`
+	URL       string            `json:"url"`
+	Headers   map[string]string `json:"headers"`
+	ClearAuth bool              `json:"clearAuth"`
+}
+
+func sanitizeHeaders(raw map[string]string) map[string]string {
+	if len(raw) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(raw))
+	for k, v := range raw {
+		tk := strings.TrimSpace(k)
+		tv := strings.TrimSpace(v)
+		if tk == "" || tv == "" {
+			continue
+		}
+		if strings.EqualFold(tk, "Authorization") {
+			out["Authorization"] = tv
+		} else {
+			out[tk] = tv
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func mergeUpdatedHeaders(prev, incoming map[string]string, clearAuth bool) map[string]string {
+	merged := make(map[string]string, len(prev)+len(incoming))
+	for k, v := range prev {
+		merged[k] = v
+	}
+	if clearAuth {
+		for k := range merged {
+			if strings.EqualFold(k, "Authorization") {
+				delete(merged, k)
+			}
+		}
+	}
+	for k, v := range incoming {
+		tk := strings.TrimSpace(k)
+		tv := strings.TrimSpace(v)
+		if tk == "" {
+			continue
+		}
+		if strings.EqualFold(tk, "Authorization") {
+			if tv != "" {
+				for existing := range merged {
+					if strings.EqualFold(existing, "Authorization") {
+						delete(merged, existing)
+					}
+				}
+				merged["Authorization"] = tv
+			}
+			continue
+		}
+		if tv == "" {
+			delete(merged, tk)
+		} else {
+			merged[tk] = tv
+		}
+	}
+	if len(merged) == 0 {
+		return nil
+	}
+	return merged
+}
+
+func (s *Server) handleUpdateNode(w http.ResponseWriter, r *http.Request) {
+	if s.collector == nil {
+		writeError(w, http.StatusBadRequest, "editing nodes is disabled in --mock mode")
+		return
+	}
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" || id == "all" {
+		writeError(w, http.StatusBadRequest, "invalid node id")
+		return
+	}
+	prevCfg, ok := s.registry.GetConfig(id)
+	if !ok {
+		writeError(w, http.StatusNotFound, "node not found")
+		return
+	}
+
+	var req updateNodeRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64*1024)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid JSON payload")
+		return
+	}
+
+	normalizedURL, parsed, err := config.ValidateNodeURL(req.URL)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		name = config.DefaultNodeName(parsed)
+	}
+
+	updatedCfg := config.NodeConfig{
+		ID:      id,
+		Name:    name,
+		URL:     normalizedURL,
+		Headers: mergeUpdatedHeaders(prevCfg.Headers, req.Headers, req.ClearAuth),
+	}
+
+	summary, ok := s.collector.UpdateAndRestart(updatedCfg)
+	if !ok {
+		writeError(w, http.StatusNotFound, "node not found")
+		return
+	}
+	if s.onStateChange != nil {
+		s.onStateChange()
+	}
+	if s.sseHub != nil {
+		s.sseHub.BroadcastNow()
+	}
+	writeJSON(w, http.StatusOK, summary)
 }
 
 func (s *Server) handleDeleteNode(w http.ResponseWriter, r *http.Request) {

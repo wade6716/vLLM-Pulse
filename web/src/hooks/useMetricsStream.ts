@@ -26,6 +26,10 @@ interface UseMetricsStreamResult {
   refreshNodes: () => Promise<void>;
   triggerScrapeNow: (nodeId?: string) => Promise<void>;
   addNode: (payload: { name: string; url: string; headers?: Record<string, string> }) => Promise<NodeSummary>;
+  updateNode: (
+    id: string,
+    payload: { name: string; url: string; headers?: Record<string, string>; clearAuth?: boolean },
+  ) => Promise<NodeSummary>;
   deleteNode: (id: string) => Promise<void>;
   updateScrapeSettings: (settings: ScrapeSettings) => Promise<RuntimeInfo | null>;
 }
@@ -307,6 +311,29 @@ export function useMetricsStream(
     [refreshNodes],
   );
 
+  const updateNode = useCallback(
+    async (
+      id: string,
+      payload: { name: string; url: string; headers?: Record<string, string>; clearAuth?: boolean },
+    ) => {
+      const res = await fetch(`/api/nodes/${encodeURIComponent(id)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(body.error || '更新节点配置失败');
+      }
+      await refreshNodes();
+      if (rangeRef.current !== 'custom' && (activeNodeRef.current === id || activeNodeRef.current === 'all')) {
+        await fetchSnapshot(activeNodeRef.current, rangeRef.current, customRangeRef.current);
+      }
+      return body as NodeSummary;
+    },
+    [refreshNodes, fetchSnapshot],
+  );
+
   const deleteNode = useCallback(
     async (id: string) => {
       const res = await fetch(`/api/nodes/${encodeURIComponent(id)}`, { method: 'DELETE' });
@@ -386,6 +413,7 @@ export function useMetricsStream(
     refreshNodes,
     triggerScrapeNow,
     addNode,
+    updateNode,
     deleteNode,
     updateScrapeSettings,
   };

@@ -45,6 +45,7 @@ interface TopBarProps {
   isFullscreen: boolean;
   onToggleFullscreen: () => void;
   onOpenAddNode: () => void;
+  onEditNode: (nodeId: string) => void;
   onCopyMetrics: () => Promise<void>;
   onTriggerScrapeNow: () => Promise<void>;
 }
@@ -83,6 +84,7 @@ export function TopBar({
   isFullscreen,
   onToggleFullscreen,
   onOpenAddNode,
+  onEditNode,
   onCopyMetrics,
   onTriggerScrapeNow,
 }: TopBarProps) {
@@ -188,6 +190,7 @@ export function TopBar({
           onSelectNode={onSelectNode}
           mockMode={mockMode}
           onOpenAddNode={onOpenAddNode}
+          onEditNode={onEditNode}
         />
 
         {nodes.length > 1 && (

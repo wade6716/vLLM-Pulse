@@ -193,13 +193,17 @@ func main() {
 				scrapeSettings = collector.NormalizeScrapeSettings(*st.ScrapeSettings)
 			}
 			if !cfg.Mock {
-				for _, dyn := range st.DynamicNodes {
-					if _, exists := registry.Get(dyn.ID); !exists {
-						if _, addErr := registry.AddNode(dyn, true); addErr == nil {
-							nodes = append(nodes, dyn)
-						}
+				for id, ov := range st.NodeOverrides {
+					if eng, exists := registry.Get(id); exists {
+						eng.ApplySavedOverride(ov)
 					}
 				}
+				for _, dyn := range st.DynamicNodes {
+					if _, exists := registry.Get(dyn.ID); !exists {
+						_, _ = registry.AddNode(dyn, true)
+					}
+				}
+				nodes = registry.NodeConfigs()
 			}
 		}
 
@@ -254,6 +258,7 @@ func main() {
 			SavedAtMs:      nowMs,
 			Nodes:          nodeStates,
 			DynamicNodes:   dynNodes,
+			NodeOverrides:  registry.ExportNodeOverrides(),
 			ScrapeSettings: curScrape,
 		}); err != nil {
 			log.Printf("storage flush error: %v", err)

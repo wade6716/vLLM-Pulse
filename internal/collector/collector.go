@@ -190,9 +190,36 @@ func (c *Collector) AddAndStart(cfg config.NodeConfig, dynamic bool) (metrics.No
 	if _, err := c.registry.AddNode(cfg, dynamic); err != nil {
 		return metrics.NodeSummary{}, err
 	}
-	c.startWorker(cfg)
+	c.startWorker(cloneNodeConfig(cfg))
 	eng, _ := c.registry.Get(cfg.ID)
 	return eng.Summary(), nil
+}
+
+// UpdateAndRestart updates an existing node's connection config in-place and restarts its worker immediately.
+func (c *Collector) UpdateAndRestart(cfg config.NodeConfig) (metrics.NodeSummary, bool) {
+	cloned := cloneNodeConfig(cfg)
+	if _, ok := c.registry.UpdateNode(cloned.ID, cloned); !ok {
+		return metrics.NodeSummary{}, false
+	}
+	c.startWorker(cloned)
+	eng, ok := c.registry.Get(cloned.ID)
+	if !ok {
+		return metrics.NodeSummary{}, false
+	}
+	return eng.Summary(), true
+}
+
+func cloneNodeConfig(cfg config.NodeConfig) config.NodeConfig {
+	out := cfg
+	if len(cfg.Headers) > 0 {
+		out.Headers = make(map[string]string, len(cfg.Headers))
+		for k, v := range cfg.Headers {
+			out.Headers[k] = v
+		}
+	} else {
+		out.Headers = nil
+	}
+	return out
 }
 
 // StopAndRemove stops the polling goroutine for id and removes it from the registry.

@@ -28,9 +28,11 @@ type counterState struct {
 // handles V0/V1 metric compatibility, baseline/restart safety guards,
 // sliding-window math, and stores historical snapshots in a DualRingBuffer.
 type NodeEngine struct {
-	mu      sync.RWMutex
-	cfg     config.NodeConfig
-	dynamic bool
+	mu         sync.RWMutex
+	cfg        config.NodeConfig
+	baseCfg    config.NodeConfig
+	dynamic    bool
+	overridden bool
 
 	ring        *DualRingBuffer
 	persistence Persistence
@@ -60,10 +62,43 @@ func NewNodeEngine(cfg config.NodeConfig, retentionHours int, dynamic bool) *Nod
 	return NewNodeEngineWithConfig(cfg, time.Duration(retentionHours)*time.Hour, time.Second, dynamic, nil)
 }
 
+func cloneHeaders(h map[string]string) map[string]string {
+	if len(h) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(h))
+	for k, v := range h {
+		out[k] = v
+	}
+	return out
+}
+
+func hasAuthHeader(h map[string]string) bool {
+	for k, v := range h {
+		if strings.EqualFold(k, "Authorization") && strings.TrimSpace(v) != "" {
+			return true
+		}
+	}
+	return false
+}
+
 // NewNodeEngineWithConfig initializes a NodeEngine with exact retention, scrape interval, and optional persistence.
 func NewNodeEngineWithConfig(cfg config.NodeConfig, retention time.Duration, interval time.Duration, dynamic bool, persistence Persistence) *NodeEngine {
+	cfgCopy := config.NodeConfig{
+		ID:      cfg.ID,
+		Name:    cfg.Name,
+		URL:     cfg.URL,
+		Headers: cloneHeaders(cfg.Headers),
+	}
+	baseCopy := config.NodeConfig{
+		ID:      cfg.ID,
+		Name:    cfg.Name,
+		URL:     cfg.URL,
+		Headers: cloneHeaders(cfg.Headers),
+	}
 	return &NodeEngine{
-		cfg:                 cfg,
+		cfg:                 cfgCopy,
+		baseCfg:             baseCopy,
 		dynamic:             dynamic,
 		ring:                NewDualRingBufferWithInterval(retention, interval),
 		persistence:         persistence,
@@ -73,6 +108,95 @@ func NewNodeEngineWithConfig(cfg config.NodeConfig, retention time.Duration, int
 		effectiveIntervalMs: interval.Milliseconds(),
 		lastAlertLevel:      "normal",
 	}
+}
+
+// Config returns a concurrency-safe copy of the node's current connection config.
+func (e *NodeEngine) Config() config.NodeConfig {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return config.NodeConfig{
+		ID:      e.cfg.ID,
+		Name:    e.cfg.Name,
+		URL:     e.cfg.URL,
+		Headers: cloneHeaders(e.cfg.Headers),
+	}
+}
+
+// UpdateConfig updates the node's connection config in-place while keeping node ID and history intact.
+// When the target URL changes, counter baselines and transient endpoint metadata are reset to prevent
+// false counter/preemption spikes against a different vLLM instance.
+func (e *NodeEngine) UpdateConfig(next config.NodeConfig) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	next.ID = e.cfg.ID
+	next.Headers = cloneHeaders(next.Headers)
+	urlChanged := next.URL != e.cfg.URL
+	e.cfg = next
+	if !e.dynamic {
+		e.overridden = true
+	}
+	e.lastError = ""
+
+	if urlChanged {
+		e.counters = make(map[counterKey]counterState, 64)
+		e.status = "OFFLINE"
+		e.modelName = ""
+		e.hasSpecDecode = false
+		e.uptimeSec = 0
+		e.ext = nil
+		e.lastIngestMs = 0
+		e.lastTickActive = false
+		e.lastAlertLevel = "normal"
+		e.lastAlertReasons = nil
+	}
+}
+
+// ApplySavedOverride restores a persisted runtime edit for a static node when its base static
+// configuration has not changed since the override was saved.
+func (e *NodeEngine) ApplySavedOverride(ov NodeOverride) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+
+	if e.dynamic || ov.BaseURL != e.baseCfg.URL || ov.BaseName != e.baseCfg.Name {
+		return false
+	}
+	normalizedURL, _, err := config.ValidateNodeURL(ov.Config.URL)
+	if err != nil {
+		return false
+	}
+	name := strings.TrimSpace(ov.Config.Name)
+	if name == "" {
+		name = e.baseCfg.Name
+	}
+	e.cfg = config.NodeConfig{
+		ID:      e.cfg.ID,
+		Name:    name,
+		URL:     normalizedURL,
+		Headers: cloneHeaders(ov.Config.Headers),
+	}
+	e.overridden = true
+	return true
+}
+
+// ExportOverride returns the static-node override record if this static node was edited at runtime.
+func (e *NodeEngine) ExportOverride() (NodeOverride, bool) {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+
+	if e.dynamic || !e.overridden {
+		return NodeOverride{}, false
+	}
+	return NodeOverride{
+		Config: config.NodeConfig{
+			ID:      e.cfg.ID,
+			Name:    e.cfg.Name,
+			URL:     e.cfg.URL,
+			Headers: cloneHeaders(e.cfg.Headers),
+		},
+		BaseName: e.baseCfg.Name,
+		BaseURL:  e.baseCfg.URL,
+	}, true
 }
 
 // SetScrapeState updates the current adaptive polling mode and effective interval for this node.
@@ -1403,6 +1527,7 @@ func (e *NodeEngine) Summary() NodeSummary {
 		LastError:         e.lastError,
 		HasSpecDecode:     e.hasSpecDecode,
 		Dynamic:           e.dynamic,
+		HasAuth:           hasAuthHeader(e.cfg.Headers),
 		AlertLevel:        e.lastAlertLevel,
 		AlertReasons:      reasons,
 		LastPreemptionTs:  e.lastPreemptionTs,
@@ -1733,12 +1858,73 @@ func (r *Registry) ExportStates(highCutoffMs int64) (map[string]NodePersistedSta
 	states := make(map[string]NodePersistedState, len(engines))
 	var dyn []config.NodeConfig
 	for _, e := range engines {
-		states[e.cfg.ID] = e.ExportState(highCutoffMs)
+		cfg := e.Config()
+		states[cfg.ID] = e.ExportState(highCutoffMs)
 		if e.dynamic {
-			dyn = append(dyn, e.cfg)
+			dyn = append(dyn, cfg)
 		}
 	}
 	return states, dyn
+}
+
+// GetConfig returns a copy of the connection configuration for id.
+func (r *Registry) GetConfig(id string) (config.NodeConfig, bool) {
+	eng, ok := r.Get(id)
+	if !ok {
+		return config.NodeConfig{}, false
+	}
+	return eng.Config(), true
+}
+
+// UpdateNode updates an existing node's connection config in-place and returns its updated summary.
+func (r *Registry) UpdateNode(id string, next config.NodeConfig) (NodeSummary, bool) {
+	eng, ok := r.Get(id)
+	if !ok {
+		return NodeSummary{}, false
+	}
+	eng.UpdateConfig(next)
+	return eng.Summary(), true
+}
+
+// NodeConfigs returns the current connection configs of all registered nodes in order.
+func (r *Registry) NodeConfigs() []config.NodeConfig {
+	r.mu.RLock()
+	engines := make([]*NodeEngine, 0, len(r.order))
+	for _, id := range r.order {
+		if e, ok := r.engines[id]; ok {
+			engines = append(engines, e)
+		}
+	}
+	r.mu.RUnlock()
+
+	out := make([]config.NodeConfig, 0, len(engines))
+	for _, e := range engines {
+		out = append(out, e.Config())
+	}
+	return out
+}
+
+// ExportNodeOverrides returns runtime UI overrides made to static nodes for state.json persistence.
+func (r *Registry) ExportNodeOverrides() map[string]NodeOverride {
+	r.mu.RLock()
+	engines := make([]*NodeEngine, 0, len(r.order))
+	for _, id := range r.order {
+		if e, ok := r.engines[id]; ok {
+			engines = append(engines, e)
+		}
+	}
+	r.mu.RUnlock()
+
+	var overrides map[string]NodeOverride
+	for _, e := range engines {
+		if ov, ok := e.ExportOverride(); ok {
+			if overrides == nil {
+				overrides = make(map[string]NodeOverride)
+			}
+			overrides[ov.Config.ID] = ov
+		}
+	}
+	return overrides
 }
 
 // FlushAll persists any in-progress minute buckets across all registered nodes.

@@ -284,6 +284,7 @@ export interface NodeSummary {
   lastError?: string;
   hasSpecDecode: boolean;
   dynamic: boolean;
+  hasAuth?: boolean;
   alertLevel: AlertLevel;
   alertReasons?: string[];
   lastPreemptionTs?: number;

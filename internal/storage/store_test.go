@@ -126,3 +126,76 @@ func TestStoreTTLCleanupAndDiskQuota(t *testing.T) {
 		t.Fatalf("expected disk usage <= 1MB after cleanup, got %d", stats.DiskUsageBytes)
 	}
 }
+
+func TestStoreNodeOverridesRoundTripAndApply(t *testing.T) {
+	dir := t.TempDir()
+	st, err := Open(config.StorageConfig{
+		Dir:             dir,
+		Retention:       24 * time.Hour,
+		CleanupInterval: time.Hour,
+		FlushInterval:   30 * time.Second,
+		MaxDiskMB:       512,
+	})
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+
+	baseNode := config.NodeConfig{
+		ID:   "static-1",
+		Name: "10.0.0.1:8000",
+		URL:  "http://10.0.0.1:8000/metrics",
+	}
+	reg := metrics.NewRegistry([]config.NodeConfig{baseNode}, 1)
+	if _, ok := reg.UpdateNode("static-1", config.NodeConfig{
+		ID:      "static-1",
+		Name:    "GPU-A100-Prod",
+		URL:     "http://10.0.0.2:11435/metrics",
+		Headers: map[string]string{"Authorization": "Bearer secret-xyz"},
+	}); !ok {
+		t.Fatal("UpdateNode failed")
+	}
+
+	overrides := reg.ExportNodeOverrides()
+	if len(overrides) != 1 {
+		t.Fatalf("expected 1 static node override, got %d", len(overrides))
+	}
+
+	if err := st.SaveState(PersistedState{
+		SavedAtMs:     time.Now().UnixMilli(),
+		Nodes:         map[string]metrics.NodePersistedState{},
+		NodeOverrides: overrides,
+	}); err != nil {
+		t.Fatalf("SaveState failed: %v", err)
+	}
+
+	loaded, ok, err := st.LoadState()
+	if err != nil || !ok || len(loaded.NodeOverrides) != 1 {
+		t.Fatalf("LoadState unexpected result: ok=%v err=%v overrides=%+v", ok, err, loaded.NodeOverrides)
+	}
+
+	// Restart with identical static config -> override applies cleanly.
+	regSame := metrics.NewRegistry([]config.NodeConfig{baseNode}, 1)
+	engSame, _ := regSame.Get("static-1")
+	if !engSame.ApplySavedOverride(loaded.NodeOverrides["static-1"]) {
+		t.Fatal("expected ApplySavedOverride to succeed when base config is unchanged")
+	}
+	gotCfg := engSame.Config()
+	if gotCfg.Name != "GPU-A100-Prod" || gotCfg.URL != "http://10.0.0.2:11435/metrics" || gotCfg.Headers["Authorization"] != "Bearer secret-xyz" {
+		t.Fatalf("unexpected restored config: %+v", gotCfg)
+	}
+
+	// Restart after operator changed static config file URL -> stale UI override is skipped.
+	changedBase := config.NodeConfig{
+		ID:   "static-1",
+		Name: "10.0.0.1:8000",
+		URL:  "http://10.0.0.99:8000/metrics",
+	}
+	regChanged := metrics.NewRegistry([]config.NodeConfig{changedBase}, 1)
+	engChanged, _ := regChanged.Get("static-1")
+	if engChanged.ApplySavedOverride(loaded.NodeOverrides["static-1"]) {
+		t.Fatal("expected ApplySavedOverride to return false when static config URL changed on disk")
+	}
+	if engChanged.Config().URL != changedBase.URL {
+		t.Fatalf("expected new config file URL %q to win, got %q", changedBase.URL, engChanged.Config().URL)
+	}
+}

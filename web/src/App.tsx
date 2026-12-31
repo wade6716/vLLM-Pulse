@@ -24,6 +24,7 @@ export function App() {
   const [customRange, setCustomRange] = useState<CustomTimeRange | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [addModalOpen, setAddModalOpen] = useState(false);
+  const [editingNodeId, setEditingNodeId] = useState<string | null>(null);
   const [historyModalOpen, setHistoryModalOpen] = useState(false);
   const [allMetricsOpen, setAllMetricsOpen] = useState(false);
   const [scrapeModalOpen, setScrapeModalOpen] = useState(false);
@@ -42,6 +43,7 @@ export function App() {
     nowMs,
     triggerScrapeNow,
     addNode,
+    updateNode,
     deleteNode,
     updateScrapeSettings,
   } = useMetricsStream(activeNodeId, range, customRange);
@@ -208,7 +210,14 @@ export function App() {
         sseConnected={sseConnected}
         isFullscreen={isFullscreen}
         onToggleFullscreen={toggleFullscreen}
-        onOpenAddNode={() => setAddModalOpen(true)}
+        onOpenAddNode={() => {
+          setEditingNodeId(null);
+          setAddModalOpen(true);
+        }}
+        onEditNode={(nodeId) => {
+          setEditingNodeId(nodeId);
+          setAddModalOpen(true);
+        }}
         onCopyMetrics={handleCopyMetrics}
         onTriggerScrapeNow={() => triggerScrapeNow(activeNodeId)}
       />
@@ -239,10 +248,20 @@ export function App() {
 
       <AddNodeModal
         open={addModalOpen}
-        onClose={() => setAddModalOpen(false)}
+        editingNodeId={editingNodeId}
+        onClose={() => {
+          setAddModalOpen(false);
+          setEditingNodeId(null);
+        }}
         nodes={nodes}
         onAdd={addNode}
-        onDelete={deleteNode}
+        onUpdate={updateNode}
+        onDelete={async (id) => {
+          await deleteNode(id);
+          if (activeNodeId === id) {
+            setActiveNodeId('all');
+          }
+        }}
       />
 
       <HistoryQueryModal
